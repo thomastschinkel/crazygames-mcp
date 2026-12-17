@@ -21,7 +21,8 @@ You: Build the game, upload it to CrazyGames as a new version and tell me how
 
 Agent: npm run build ✓
        cg_update_submission { buildPath: "./dist" } → 37 files uploaded, new build 8f2c…
-       cg_qa_preview → preview link for you to play; you confirm the QA checklist
+       cg_qa_preview → you play the preview and say "works"
+       cg_add_qa_result → agent fills the QA checklist and update notes
        cg_game_stats { period: YESTERDAY } vs LAST_7_DAYS → 4,210 players (+12%),
        avg playtime 9m 40s (top 20% benchmark: 11m), D1 retention 18.3% …
 ```

@@ -212,25 +212,32 @@ Fills the submission's revenue-share (legal) form: eligibility, exclusivity, whe
 | `suitableForChildren` | boolean | yes |  |
 | `hasCustomContract` | boolean |  |  Default `false`. |
 
-### `cg_qa_preview` · QA preview link _(read-only)_
+### `cg_qa_preview` · QA preview link (for the person) _(read-only)_
 
-Gives the link to the CrazyGames QA preview for a build (latest by default). The preview runs the game in the real CrazyGames page and measures what the portal QA step needs: SDK calls detected, initial download size, load time, memory, missing files. A person opens it, plays until gameplay starts (and triggers ads etc.), then clicks Continue: the portal opens its QA checklist with the automatic checks filled from the measurements; they answer the manual checks, write update notes and submit. Prefer this over cg_add_qa_result.
-
-| Parameter | Type | Required | Notes |
-|---|---|---|---|
-| `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
-| `gameBuildId` | string |  |  |
-
-### `cg_add_qa_result` · Record QA result (advanced) _(writes)_
-
-Records the QA checklist for a build without the browser preview. Use cg_qa_preview instead whenever possible: the preview measures the automatic checks (detected SDK functions, download size, load time, memory). Only call this with results you actually verified by running the game; never guess. CrazyGames reviews these answers and rejects submissions with wrong checks. gameBuildId defaults to the latest build. qaResult: DeveloperQAResultInput { detectedSDKFunctionality: [SDKFunctionalityName!], basicRequirements: BasicRequirementsInput!, fullRequirements: FullRequirementsInput!, SDKInfo: SDKInfoInput, adScenario: String, SDKImplemented: Boolean!, initialLoadSizeBytes: Int, loadTimeSeconds: Float, sdkLoadedFromUs: Boolean, maxUsedMemoryBytes: Int }; basicRequirements: BasicRequirementsInput { initialDownloadSize: Boolean, initialLoadTime: Boolean, firstGameplayStart: Boolean, gameplayChecks: Boolean, noExternalAds: Boolean, noExternalLogin: Boolean, chromeEdgeFriendly: Boolean, mobileFriendly: Boolean, gameplayStart: Boolean, runsOnCrazyGamesDomains: Boolean, inviteLinkFunctionalityUsed: Boolean, inviteButtonFunctionalityUsed: Boolean, inviteButtonUsedCorrectly: Boolean, isInstantMultiplayerSupported: Boolean, hasChat: ChatFunctionality, friendInvitationFlows: Boolean, retainsFriendsInLobby: Boolean, supportsDisableChat: Boolean, mentionsTermsAndPrivacy: Boolean, joinRoomListenerUsed: Boolean, usesUpdateMultiplerRoomData: Boolean }; fullRequirements: FullRequirementsInput { startsAndStopsGameplay: Boolean, landsUserInGameplay: Boolean, adheresToAdsRequirements: Boolean, progressLinkedToCzyAccount: Boolean, useCzyUsernameAndAvatar: Boolean, automaticLogicCzyUsers: Boolean, getXsollaUserToken: Boolean, IAPWorksCorrectly: Boolean, chromebookFriendly: Boolean, adsPlacedCorrectly: Boolean, midgameAd: Boolean, rewardedAd: Boolean, banner: Boolean, adBlockSupported: Boolean, savesAndLoadsProgress: Boolean, usesUnityCustomBuild: Boolean, submitScore: Boolean, audioChanged: Boolean }
+Step 1 of QA. Gives the link to the CrazyGames QA preview for a build (latest by default). The person opens it, plays the game on the real CrazyGames page (until gameplay starts, through an ad break, a save, etc.) and tells you whether it works. They do not need to fill in the QA page that opens after Continue in the preview: you fill the checklist and update notes with cg_add_qa_result once they approve.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
 | `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
 | `gameBuildId` | string |  |  |
-| `qaResult` | object | yes |  |
-| `updateNoteText` | string | yes | What changed in this version, shown to CrazyGames reviewers (5 to 2000 characters) |
+
+### `cg_add_qa_result` · Fill QA checklist and update notes _(writes)_
+
+Step 2 of QA: records the QA checklist and update notes for a build, as the portal's QA page does after the preview. Automatic checks are derived from the build: total file size, and SDK calls found by scanning the local build at buildPath (or given in detectedSDKFunctionality). Manual checks go in answers (true, false, or null for "not available"); answer them from the game's code and from what the person saw in the preview. Run with dryRun: true to get the applicable checks and what is missing, without saving. Saving requires previewApproved: true, meaning the person played cg_qa_preview and said the game works: never set it otherwise. On a live game (status not DRAFT) saving the QA result submits the update for review, like Continue in the portal; on a draft, call cg_submit_for_approval afterwards.
+
+| Parameter | Type | Required | Notes |
+|---|---|---|---|
+| `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
+| `gameBuildId` | string |  | Defaults to the latest build |
+| `updateNoteText` | string |  | What changed in this version, shown to CrazyGames reviewers. Required (5+ characters) for updates of live games. |
+| `answers` | object |  | Manual checks by key, e.g. { "gameplayChecks": true, "noExternalAds": true, "mentionsTermsAndPrivacy": null }. Automatic checks can be overridden here too. Default `{}`. |
+| `buildPath` | string |  | Local build folder (or .html/.js file) to scan for CrazyGames SDK calls |
+| `detectedSDKFunctionality` | array |  | SDK functions the game calls (overrides the scan), e.g. ["gameplayStart","requestMidgameAd","setItem"] |
+| `adScenario` | string |  | When and where ads appear. Required (5+ characters) for Full Launch games with ads. Default `""`. |
+| `initialLoadSizeBytes` | integer |  | Bytes downloaded before the first gameplayStart, if measured. Defaults to the build total. |
+| `loadTimeSeconds` | number |  | Load time in seconds, if measured (used for iframe games) |
+| `previewApproved` | `true` |  | true only after the person played the cg_qa_preview link and approved. Required unless dryRun. |
+| `dryRun` | boolean |  |  Default `false`. |
 
 ### `cg_submit_for_approval` · Submit for review _(writes)_
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-17)
+
+- QA without clicking through the portal: you play the `cg_qa_preview` link and approve; `cg_add_qa_result` then fills the whole QA checklist and the update notes. It mirrors the portal's checklist (which checks apply to this game), derives automatic checks from the build's size and a scan of the local build for CrazyGames SDK calls, and checks the answers. `dryRun` lists what needs answering. Saving requires `previewApproved: true`.
+
 ## 0.1.1 (2026-12-17)
 
 - Fix: the browser console snippet for Google accounts failed with `copy is not defined` (Chrome removes DevTools' `copy()` once a snippet awaits). It now shows the token in a dialog, checks it runs on developer.crazygames.com, also reads local/session storage, and no longer creates an empty database when you are not logged in.

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { REFRESH_TOKEN_SNIPPET } from './auth.js';
+import { buildQaResult, scanBuildForSdk, SDK_FUNCTIONS } from './qa.js';
 import { COVER_SIZES, LOADER_TYPES, PORTAL_URL, PREVIEW_BASE } from './config.js';
 import { OPERATIONS } from './generated/operations.js';
 import { GUIDE } from './guide.js';
@@ -316,8 +317,8 @@ export function registerTools(server, client) {
         const r = (await client.op('submissionUpdateLegalForm', { input: { id: submissionId, revenueShareInputV3: rs } })).developerSubmissionUpdateLegalForm;
         return { id: r?.id, legalFormStatus: r?.legalFormStatus, rawRevenueShareOptions: r?.rawRevenueShareOptions };
     });
-    tool('cg_qa_preview', 'QA preview link', 'Gives the link to the CrazyGames QA preview for a build (latest by default). The preview runs the game in the real CrazyGames page and measures what the portal QA step needs: SDK calls detected, initial download size, load time, memory, missing files. ' +
-        'A person opens it, plays until gameplay starts (and triggers ads etc.), then clicks Continue: the portal opens its QA checklist with the automatic checks filled from the measurements; they answer the manual checks, write update notes and submit. Prefer this over cg_add_qa_result.', { submissionId, gameBuildId: z.string().optional() }, READ, async ({ submissionId, gameBuildId }) => {
+    tool('cg_qa_preview', 'QA preview link (for the person)', 'Step 1 of QA. Gives the link to the CrazyGames QA preview for a build (latest by default). The person opens it, plays the game on the real CrazyGames page (until gameplay starts, through an ad break, a save, etc.) and tells you whether it works. ' +
+        'They do not need to fill in the QA page that opens after Continue in the preview: you fill the checklist and update notes with cg_add_qa_result once they approve.', { submissionId, gameBuildId: z.string().optional() }, READ, async ({ submissionId, gameBuildId }) => {
         const sub = await getSubmission(submissionId);
         const build = gameBuildId ? sub.gameBuilds?.find((b) => b.id === gameBuildId) : latestBuild(sub);
         if (!build)
@@ -331,31 +332,106 @@ export function registerTools(server, client) {
             gameBuildId: build.id,
             buildStatus: build.status,
             hasQaResult: !!build.qaResult,
-            steps: [
+            forThePerson: [
                 'Open previewUrl in a browser where you are logged in to the CrazyGames Developer Portal.',
-                'Play until gameplay has started; trigger the SDK features the game uses (ads, banners, save/load, invite, leaderboard).',
-                'Click Continue in the preview. The portal QA page opens with the automatic checks filled in.',
-                'Answer the remaining checks honestly, write update notes (at least 5 characters), tick the confirmation and click Continue.',
-                'Then cg_submit_for_approval (or check cg_get_game: the build now has a qaResult).',
+                'Play until gameplay has started and try what the game uses: ads, banners, saving and reloading, invites, leaderboard, mute. Check on mobile too if the game is mobile friendly.',
+                'Tell the agent it works (or what is wrong). You can close the QA page that opens after Continue; the agent fills it in.',
             ],
+            next: 'When the person approves: cg_add_qa_result { previewApproved: true, updateNoteText, answers, buildPath }. Run it with dryRun: true first to see which checks need answers.',
         };
     });
-    tool('cg_add_qa_result', 'Record QA result (advanced)', `Records the QA checklist for a build without the browser preview. Use cg_qa_preview instead whenever possible: the preview measures the automatic checks (detected SDK functions, download size, load time, memory). ` +
-        `Only call this with results you actually verified by running the game; never guess. CrazyGames reviews these answers and rejects submissions with wrong checks. ` +
-        `gameBuildId defaults to the latest build. qaResult: ${inputsDoc('submissionAddQAResultAndNote', 'DeveloperQAResultInput')}; basicRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'BasicRequirementsInput')}; fullRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'FullRequirementsInput')}`, {
+    tool('cg_add_qa_result', 'Fill QA checklist and update notes', `Step 2 of QA: records the QA checklist and update notes for a build, as the portal's QA page does after the preview. ` +
+        `Automatic checks are derived from the build: total file size, and SDK calls found by scanning the local build at buildPath (or given in detectedSDKFunctionality). ` +
+        `Manual checks go in answers (true, false, or null for "not available"); answer them from the game's code and from what the person saw in the preview. Run with dryRun: true to get the applicable checks and what is missing, without saving. ` +
+        `Saving requires previewApproved: true, meaning the person played cg_qa_preview and said the game works: never set it otherwise. ` +
+        `On a live game (status not DRAFT) saving the QA result submits the update for review, like Continue in the portal; on a draft, call cg_submit_for_approval afterwards.`, {
         submissionId,
-        gameBuildId: z.string().optional(),
-        qaResult: anyObject,
-        updateNoteText: z.string().min(5).max(2000).describe('What changed in this version, shown to CrazyGames reviewers (5 to 2000 characters)'),
-    }, WRITE, async ({ submissionId, gameBuildId, qaResult, updateNoteText }) => {
-        let buildId = gameBuildId;
-        if (!buildId)
-            buildId = latestBuild(await getSubmission(submissionId))?.id;
-        if (!buildId)
+        gameBuildId: z.string().optional().describe('Defaults to the latest build'),
+        updateNoteText: z.string().max(2000).optional().describe('What changed in this version, shown to CrazyGames reviewers. Required (5+ characters) for updates of live games.'),
+        answers: z
+            .record(z.union([z.boolean(), z.null(), z.enum(['filtered', 'unmoderated', 'none'])]))
+            .default({})
+            .describe('Manual checks by key, e.g. { "gameplayChecks": true, "noExternalAds": true, "mentionsTermsAndPrivacy": null }. Automatic checks can be overridden here too.'),
+        buildPath: z.string().optional().describe('Local build folder (or .html/.js file) to scan for CrazyGames SDK calls'),
+        detectedSDKFunctionality: z.array(z.string()).optional().describe('SDK functions the game calls (overrides the scan), e.g. ["gameplayStart","requestMidgameAd","setItem"]'),
+        adScenario: z.string().max(2000).default('').describe('When and where ads appear. Required (5+ characters) for Full Launch games with ads.'),
+        initialLoadSizeBytes: z.number().int().positive().optional().describe('Bytes downloaded before the first gameplayStart, if measured. Defaults to the build total.'),
+        loadTimeSeconds: z.number().positive().optional().describe('Load time in seconds, if measured (used for iframe games)'),
+        previewApproved: z.literal(true).optional().describe('true only after the person played the cg_qa_preview link and approved. Required unless dryRun.'),
+        dryRun: z.boolean().default(false),
+    }, WRITE, async (a) => {
+        const sub = await getSubmission(a.submissionId);
+        const build = a.gameBuildId ? sub.gameBuilds?.find((b) => b.id === a.gameBuildId) : latestBuild(sub);
+        if (!build)
             throw new Error('No build found on this submission');
-        const r = (await client.op('submissionAddQAResultAndNote', { input: { id: submissionId, gameBuildId: buildId, qaResult, updateNoteText } }))
-            .developerSubmissionAddQAResultAndNote;
-        return { id: r?.id, status: r?.status, gameBuildId: buildId };
+        const isDraft = sub.status === 'DRAFT';
+        let scan;
+        if (a.buildPath)
+            scan = await scanBuildForSdk(a.buildPath);
+        const detected = a.detectedSDKFunctionality ?? scan?.detectedSDKFunctionality ?? [];
+        const unknownFns = detected.filter((f) => !SDK_FUNCTIONS.includes(f));
+        if (unknownFns.length)
+            throw new Error(`Unknown SDK function(s): ${unknownFns.join(', ')}. Known: ${SDK_FUNCTIONS.join(', ')}`);
+        if (!a.buildPath && !a.detectedSDKFunctionality && !a.dryRun)
+            throw new Error('Give buildPath (the local build, scanned for SDK calls) or detectedSDKFunctionality, so the automatic checks are based on the game.');
+        let usesCustomBuild = null;
+        try {
+            usesCustomBuild = JSON.parse(build.loaderConfigJson ?? '{}').usesCustomBuildScript ?? false;
+        }
+        catch {
+            /* keep null */
+        }
+        const ctx = {
+            isFullLaunch: !!sub.isFullLaunch,
+            isMultiplayer: !!sub.multiplayerOptions?.isMultiplayer,
+            isMobileFriendly: sub.mobileFriendly ?? !!(build.iosFriendly || build.androidFriendly),
+            hasIap: !!build.hasIap,
+            progressSaveType: build.apsConfig?.progressType,
+            sdkInitialized: detected.length > 0 || scan?.sdkLoadedFromUs === true,
+            detected,
+            loaderType: build.loaderType ?? 'html5',
+            initialLoadSizeBytes: a.initialLoadSizeBytes ?? null,
+            totalSizeBytes: build.totalFileSize ?? null,
+            loadTimeSeconds: a.loadTimeSeconds ?? null,
+            usesCustomBuild,
+        };
+        const r = buildQaResult(ctx, a.answers, a.adScenario);
+        const hasAds = detected.some((f) => ['requestMidgameAd', 'requestRewardedAd', 'requestBanner', 'requestResponsiveBanner', 'clearBanner', 'clearAllBanners'].includes(f));
+        const problems = [];
+        if (r.missing.length)
+            problems.push(`Answer these checks in answers: ${r.missing.map((m) => m.key).join(', ')}`);
+        if (!isDraft && (a.updateNoteText ?? '').trim().length < 5)
+            problems.push('updateNoteText (5+ characters) is required for an update of a live game');
+        if (ctx.isFullLaunch && hasAds && a.adScenario.trim().length < 5)
+            problems.push('adScenario (5+ characters) is required: the game shows ads');
+        const qaResult = { ...r.qaResult, ...(scan && scan.sdkLoadedFromUs !== null ? { sdkLoadedFromUs: scan.sdkLoadedFromUs } : {}) };
+        const summary = {
+            gameBuildId: build.id,
+            submissionStatus: sub.status,
+            isFullLaunch: ctx.isFullLaunch,
+            detectedSDKFunctionality: detected,
+            ...(scan ? { scan: { files: scan.scannedFiles, sdkLoadedFromUs: scan.sdkLoadedFromUs, note: scan.note } } : {}),
+            checklist: r.checklist,
+            missing: r.missing,
+            failingChecks: r.failing,
+            ...(problems.length ? { problems } : {}),
+            ...(qaResult.sdkLoadedFromUs === false ? { warning: `The SDK should be loaded from https://${'sdk.crazygames.com/crazygames-sdk-v3.js'} to get automatic updates.` } : {}),
+        };
+        if (a.dryRun)
+            return { dryRun: true, ...summary };
+        if (problems.length)
+            throw new Error(problems.join('. '));
+        if (a.previewApproved !== true)
+            throw new Error('previewApproved: true is required: first give the person the cg_qa_preview link, let them play it, and save only after they approve.');
+        const saved = (await client.op('submissionAddQAResultAndNote', {
+            input: { id: a.submissionId, gameBuildId: build.id, qaResult, updateNoteText: (a.updateNoteText ?? '').trim() },
+        })).developerSubmissionAddQAResultAndNote;
+        return {
+            saved: true,
+            status: saved?.status,
+            ...summary,
+            next: isDraft ? 'cg_submit_for_approval to send the game to review.' : 'The update was submitted for review (check with cg_get_game).',
+        };
     });
     tool('cg_submit_for_approval', 'Submit for review', 'Sends a draft (or an update) to CrazyGames for review. Requires info, details, covers, legal form and QA to be complete; the error lists what is missing.', { submissionId }, WRITE, async ({ submissionId }) => client.op('submissionSubmitForApproval', { input: { id: submissionId } }));
     tool('cg_release', 'Release game', 'Releases an approved game (or approved update) to players, for developers with release rights. Check cg_get_game first (status, developer.hasReleaseRights).', { submissionId }, WRITE, async ({ submissionId }) => {

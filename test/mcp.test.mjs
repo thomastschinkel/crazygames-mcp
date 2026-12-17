@@ -110,6 +110,7 @@ function fakeSubmission(overrides = {}) {
     slug: 'test-game',
     gameName: 'Test Game',
     gameStatus: 'FULL_LAUNCH',
+    isFullLaunch: true,
     status: 'APPROVED',
     categoryId: 'cat-1',
     tagIds: ['tag-1', 'tag-2'],
@@ -123,6 +124,7 @@ function fakeSubmission(overrides = {}) {
         createdAt: '2026-01-01T00:00:00Z',
         loaderType: 'html5',
         loaderConfigJson: '{}',
+        totalFileSize: 1234567,
         fullscreen: 'SUPPORTED',
         iosFriendly: true,
         androidFriendly: true,
@@ -174,6 +176,8 @@ before(async () => {
           return json({ data: { me: { id: 'dev', submission: fakeSubmission() } } });
         case 'developerSubmissionUpdate':
           return json({ data: { developerSubmissionUpdate: fakeSubmission({ hasPendingBuildUpdate: true }) } });
+        case 'developerSubmissionAddQAResultAndNote':
+          return json({ data: { developerSubmissionAddQAResultAndNote: { id: SUB_ID, status: 'IN_REVIEW' } } });
         case 'DeveloperSubmissionUpdateArt':
           return json({ data: { developerSubmissionUpdateArt: { id: SUB_ID, hasPendingArtUpdate: true } } });
         default:
@@ -307,7 +311,54 @@ test('qa preview link points at the latest build with the QA tool on', async () 
   assert.equal(u.searchParams.get('gameBuildId'), 'build-old');
   assert.equal(u.searchParams.get('qaTool'), 'true');
   assert.equal(u.searchParams.get('role'), 'developer');
-  const short = await call(client, 'cg_add_qa_result', { submissionId: SUB_ID, qaResult: {}, updateNoteText: 'abc' });
-  assert.equal(short.isError, true, 'update notes need at least 5 characters');
+  await client.close();
+});
+
+test('QA result: the agent fills checklist and notes from the build, saving only after the preview was approved', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cg-qa-'));
+  writeFileSync(join(dir, 'index.html'), '<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script><script src="game.js"></script>');
+  writeFileSync(
+    join(dir, 'game.js'),
+    'const sdk=window.CrazyGames.SDK;await sdk.init();sdk.game.gameplayStart();sdk.ad.requestAd("midgame",cb);sdk.data.setItem("lvl",2);sdk.game.addSettingsChangeListener(f);sdk.game.gameplayStop();',
+  );
+  const client = await startMcp(mockEnv());
+  const base = { submissionId: SUB_ID, buildPath: dir };
+
+  const dry = await call(client, 'cg_add_qa_result', { ...base, dryRun: true });
+  assert.equal(dry.isError, false, dry.text);
+  assert.deepEqual(dry.json.detectedSDKFunctionality, ['audioChanged', 'gameplayStart', 'gameplayStop', 'requestMidgameAd', 'setItem']);
+  assert.equal(dry.json.scan.sdkLoadedFromUs, true);
+  const missing = dry.json.missing.map((m) => m.key);
+  for (const k of ['firstGameplayStart', 'gameplayChecks', 'noExternalAds', 'adsPlacedCorrectly', 'adBlockSupported', 'landsUserInGameplay']) assert.ok(missing.includes(k), k);
+  assert.ok(!missing.includes('IAPWorksCorrectly'), 'no IAP checks for a game without IAP');
+  assert.ok(!missing.includes('friendInvitationFlows'), 'no multiplayer checks for a single-player game');
+
+  const answers = Object.fromEntries(missing.map((k) => [k, true]));
+  answers.mentionsTermsAndPrivacy = null;
+  answers.useCzyUsernameAndAvatar = null;
+  const full = { ...base, answers, updateNoteText: 'New level 12, Safari audio fix', adScenario: 'Midgame ad between levels' };
+
+  const noApproval = await call(client, 'cg_add_qa_result', full);
+  assert.equal(noApproval.isError, true);
+  assert.match(noApproval.text, /previewApproved/);
+  const noNotes = await call(client, 'cg_add_qa_result', { ...full, updateNoteText: 'abc', previewApproved: true });
+  assert.equal(noNotes.isError, true, 'live game updates need notes');
+
+  seen.graphql.length = 0;
+  const ok = await call(client, 'cg_add_qa_result', { ...full, previewApproved: true });
+  assert.equal(ok.isError, false, ok.text);
+  assert.equal(ok.json.saved, true);
+  assert.deepEqual(ok.json.failingChecks ?? [], [], 'no failing checks');
+  const sent = seen.graphql.find((q) => q.operationName === 'developerSubmissionAddQAResultAndNote').variables.input;
+  assert.equal(sent.gameBuildId, 'build-old');
+  assert.equal(sent.updateNoteText, 'New level 12, Safari audio fix');
+  assert.equal(sent.qaResult.SDKImplemented, true);
+  assert.equal(sent.qaResult.sdkLoadedFromUs, true);
+  assert.equal(sent.qaResult.basicRequirements.gameplayStart, true, 'automatic check from the scan');
+  assert.equal(sent.qaResult.basicRequirements.gameplayChecks, true, 'manual answer');
+  assert.equal(sent.qaResult.fullRequirements.midgameAd, true);
+  assert.equal(sent.qaResult.fullRequirements.audioChanged, true);
+  assert.equal(sent.qaResult.fullRequirements.IAPWorksCorrectly, null);
+  assert.equal(sent.qaResult.adScenario, 'Midgame ad between levels');
   await client.close();
 });
