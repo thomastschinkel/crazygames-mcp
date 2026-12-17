@@ -14,15 +14,15 @@ export const GUIDE = `# CrazyGames Developer Portal: how it works and which tool
 4. cg_update_submission { submissionId, changes: { categoryId, tagIds, description, controls } }.
 5. cg_update_art { submissionId, covers: { "16x9": path, "2x3": path, "1x1": path } } (+ videos if you have them).
 6. cg_update_legal_form { submissionId, isEligible, makeExclusive, hasImplementedSDK, suitableForChildren }.
-7. QA: cg_qa_preview { submissionId } gives the preview link for the person. They play the game there and tell you whether it works. Then you fill the checklist yourself: cg_add_qa_result { submissionId, buildPath, dryRun: true } lists the checks to answer; answer them from the code and from what the person saw, then call it again with answers, updateNoteText and previewApproved: true (only after the person approved).
-8. cg_submit_for_approval { submissionId }. The error message lists anything still missing.
+7. QA is done by a PERSON in the portal, never by you. STOP: cg_qa_preview { submissionId } gives the link; hand it to the person and end your turn. They play the build in the QA preview (which records the SDK calls), fill in the QA page and submit it. cg_qa_checklist can help you tell them what to trigger and draft update notes / ad scenario for them to paste. Continue only after they say they are done and cg_qa_preview shows hasQaResult: true.
+8. cg_submit_for_approval { submissionId }. It refuses while the build has no QA result; the error lists anything else still missing.
 9. Follow progress with cg_get_game (status, generalFeedback, currentBuildFeedback, rejectionFeedback).
 
 ## Ship an update (new version) of a live game
 1. Build the game locally.
 2. cg_update_submission { submissionId, buildPath, changes: {} } uploads the files as a new build.
-3. QA for that build: cg_qa_preview link for the person to play; once they approve, cg_add_qa_result with buildPath, answers, updateNoteText (what changed) and previewApproved: true. On a live game this submits the update for review.
-4. Follow it with cg_get_game. When approved and you have release rights: cg_release.
+3. STOP for QA: the result of step 2 has qaPreviewUrl. Give it to the person and end your turn. They play the build in the QA preview, fill in the QA page (checklist, update notes) and submit it in the portal; on a live game that sends the update to review. No tool writes QA results.
+4. When the person says they are done: cg_qa_preview must show hasQaResult: true. Then follow it with cg_get_game. When approved and you have release rights: cg_release.
 
 ## Change store page info / art
 - Text, category, tags, platform flags, multiplayer, leaderboard: cg_update_submission with only the fields that change (dryRun: true shows the full input first).

@@ -1,14 +1,5 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, basename } from 'node:path';
-/** The portal's SDKFunctionalityName enum. */
-export const SDK_FUNCTIONS = [
-    'requestMidgameAd', 'requestRewardedAd', 'requestBanner', 'requestResponsiveBanner', 'clearBanner', 'clearAllBanners',
-    'happytime', 'gameplayStart', 'gameplayStop', 'loadingStart', 'loadingStop', 'inviteLink', 'showInviteButton', 'hideInviteButton',
-    'updateMultiplayerRoomData', 'joinRoomListener', 'audioChanged', 'reportGameCompletedPercentage', 'showAuthPrompt',
-    'showAccountLinkPrompt', 'getUser', 'getUserToken', 'getXsollaUserToken', 'authListener', 'submitScore', 'clear', 'getItem',
-    'removeItem', 'setItem', 'trackOrder', 'dailyEvent', 'showDailyPrompt', 'hideDailyPrompt', 'getDailyState', 'completeDailyPuzzle',
-    'addDailyFreeze', 'repairDailyStreak', 'getDailyGuestId',
-];
 const MAX_DOWNLOAD_MB = 50;
 const MAX_LOAD_SECONDS = 20;
 const AD_FUNCTIONS = ['requestMidgameAd', 'requestRewardedAd', 'requestBanner', 'requestResponsiveBanner', 'clearBanner', 'clearAllBanners'];
@@ -85,55 +76,6 @@ const GROUP_APPLIES = {
 };
 export function applicableChecks(c) {
     return (c.isFullLaunch ? [...BASIC_CHECKS, ...FULL_CHECKS] : BASIC_CHECKS).filter((k) => (k.group ? (GROUP_APPLIES[k.group]?.(c) ?? true) : true) && (k.applicable?.(c) ?? true));
-}
-const ALL_KEYS = new Set([...BASIC_CHECKS, ...FULL_CHECKS].map((k) => k.key));
-/** Builds the DeveloperQAResultInput the way the portal's QA page does, from measurements plus answers. */
-export function buildQaResult(c, answers, adScenario) {
-    const unknown = Object.keys(answers).filter((k) => !ALL_KEYS.has(k));
-    if (unknown.length)
-        throw new Error(`Unknown QA check(s): ${unknown.join(', ')}. Known: ${[...ALL_KEYS].join(', ')}`);
-    const applicable = applicableChecks(c);
-    const missing = applicable.filter((k) => k.type === 'manual' && answers[k.key] === undefined);
-    for (const k of applicable) {
-        const v = answers[k.key];
-        if (v === undefined)
-            continue;
-        if (k.values ? typeof v !== 'string' || !k.values.includes(v) : !(typeof v === 'boolean' || v === null))
-            throw new Error(`QA check ${k.key} must be ${k.values ? k.values.map((x) => `"${x}"`).join(' / ') : 'true, false or null'}`);
-    }
-    const fill = (checks, enabled) => {
-        const out = {};
-        for (const k of checks) {
-            if (!enabled || !applicable.includes(k))
-                out[k.key] = null;
-            else if (answers[k.key] !== undefined)
-                out[k.key] = answers[k.key];
-            else
-                out[k.key] = k.auto ? k.auto(c) : null;
-        }
-        return out;
-    };
-    const basicRequirements = fill(BASIC_CHECKS, true);
-    const fullRequirements = fill(FULL_CHECKS, c.isFullLaunch);
-    const rows = applicable.map((k) => {
-        const v = k.key in basicRequirements ? basicRequirements[k.key] : fullRequirements[k.key];
-        const pass = (k.passing ?? ((x) => x === true || x === null))(v);
-        return { key: k.key, check: k.label, type: k.type, value: v === null ? 'n/a' : v, ok: pass };
-    });
-    return {
-        qaResult: {
-            detectedSDKFunctionality: c.detected,
-            basicRequirements,
-            fullRequirements,
-            adScenario,
-            SDKImplemented: c.detected.length > 0,
-            ...(c.initialLoadSizeBytes ? { initialLoadSizeBytes: Math.round(c.initialLoadSizeBytes) } : {}),
-            ...(c.loadTimeSeconds ? { loadTimeSeconds: c.loadTimeSeconds } : {}),
-        },
-        checklist: rows,
-        missing: missing.map((k) => ({ key: k.key, check: k.label, ...(k.values ? { values: k.values } : {}) })),
-        failing: rows.filter((r) => !r.ok).map((r) => r.key),
-    };
 }
 // ---------- static SDK scan of a local build ----------
 const SDK_CALLS = [

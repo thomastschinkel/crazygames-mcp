@@ -2,13 +2,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { REFRESH_TOKEN_SNIPPET } from './auth.js';
-import { buildQaResult, scanBuildForSdk, SDK_FUNCTIONS } from './qa.js';
+import { applicableChecks, scanBuildForSdk } from './qa.js';
+import { erroredFields, GraphQLRequestError } from './client.js';
 import { COVER_SIZES, LOADER_TYPES, PORTAL_URL, PREVIEW_BASE } from './config.js';
 import { OPERATIONS } from './generated/operations.js';
 import { GUIDE } from './guide.js';
 import { describeType, searchSchema } from './schema.js';
 import { buildUpdateInput, currentCovers, currentVideos, latestBuild } from './submission.js';
 import { uploadBuild, uploadSingleFile } from './upload.js';
+import { serverInfo } from './version.js';
 const execFileP = promisify(execFile);
 // ---------- helpers ----------
 /** Drops nulls, empty arrays and __typename so results cost fewer tokens. */
@@ -90,11 +92,34 @@ export function registerTools(server, client) {
         const data = await client.op('mySubmission', { id });
         return data.me.submission;
     }
+    /** The portal's QA preview for a build: the real CrazyGames page with the QA tool, which records SDK calls at runtime. */
+    function qaPreviewUrl(submissionId, gameBuildId) {
+        const url = new URL(`${PREVIEW_BASE}/${submissionId}`);
+        url.searchParams.set('gameBuildId', gameBuildId);
+        url.searchParams.set('qaTool', 'true');
+        url.searchParams.set('role', 'developer');
+        return url.toString();
+    }
+    /**
+     * QA belongs to the person: only the portal's QA preview measures what the build really does (ads, saves, scores...).
+     * No tool here writes a QA result, so after a new build the agent stops and hands over the link.
+     */
+    const QA_STOP = 'STOP HERE. A person must do the QA step for this build in the portal: give them qaPreviewUrl and end your turn. ' +
+        'They play the build in the QA preview, trigger what the game uses (ads, saving, leaderboard, invites, mute), fill in the QA page after Continue (checklist, update notes, ad scenario) and submit it there. ' +
+        'You cannot fill in or submit the QA result yourself, and must not try (not with cg_graphql either). ' +
+        'Continue only after the person tells you they are done; then check with cg_qa_preview that hasQaResult is true.';
+    const PERSON_STEPS = [
+        'Open qaPreviewUrl in a browser where you are logged in to the CrazyGames Developer Portal.',
+        'Play until gameplay starts, then trigger everything the game uses so the QA tool detects it: a midgame ad, a rewarded ad, saving and reloading, a leaderboard score, invites/multiplayer, mute. Check mobile too if the game is mobile friendly.',
+        'Press Continue, answer the QA checklist, enter the update notes (and ad scenario if the game shows ads) and submit.',
+        'Tell the agent you are done (or what is wrong).',
+    ];
     // ===== Account & auth =====
-    tool('cg_auth_status', 'Auth status', 'Shows whether this server is logged in to the CrazyGames Developer Portal and as whom, plus how to log in.', {}, READ, async () => {
+    tool('cg_auth_status', 'Auth status', 'Shows whether this server is logged in to the CrazyGames Developer Portal and as whom, plus how to log in, and which server version runs (restartNeeded when a newer one is installed).', {}, READ, async () => {
         const status = await client.auth.status();
         return {
             ...status,
+            server: serverInfo(),
             howToLogin: status.loggedIn
                 ? undefined
                 : {
@@ -138,7 +163,11 @@ export function registerTools(server, client) {
         : client.op('developerPreferences'));
     // ===== Games & submissions =====
     tool('cg_list_games', 'List my games', 'All your games/submissions: id (submission UUID), slug, name, game status (SUBMISSION, BASIC_LAUNCH, FULL_LAUNCH, ...), review status, pending updates, active feedback and the latest submitted build.', { includeBuilds: z.boolean().default(false).describe('Include the full latest build (files, QA) for each game') }, READ, async ({ includeBuilds }) => {
-        const subs = (await client.op('mySubmissions')).me.submissions;
+        const subs = (await client.op('mySubmissions')).me.submissions.map((s) => ({
+            ...s,
+            // A cover not yet approved only has a long signed download link: say so instead of returning it.
+            landscapeCover: s.landscapeCover?.path ? { path: s.landscapeCover.path } : s.landscapeCover ? 'pending review (no public path yet)' : null,
+        }));
         return includeBuilds
             ? subs
             : subs.map(({ latestNonDraftBuild, ...s }) => ({
@@ -146,14 +175,17 @@ export function registerTools(server, client) {
                 latestBuild: latestNonDraftBuild && { id: latestNonDraftBuild.id, status: latestNonDraftBuild.status, createdAt: latestNonDraftBuild.createdAt, loaderType: latestNonDraftBuild.loaderType },
             }));
     });
-    tool('cg_get_game', 'Get game / submission', 'Everything the portal shows for one game: info, category & tags, description, controls, store links, status history, launch phase dates, revenue-share form, multiplayer options, leaderboard config, art versions & feedback, every build (files, platform flags, QA results, review feedback) and reviewer feedback. Use `sections` to trim the output.', {
+    tool('cg_get_game', 'Get game / submission', 'Everything the portal shows for one game: info, category & tags, description, controls, store links, status history, launch phase dates, revenue-share form, multiplayer options, leaderboard config, art versions & feedback, builds (files, platform flags, QA results, review feedback) and reviewer feedback. Use `sections` to trim the output. Builds come newest first, the latest 3 by default (`buildLimit`; buildsTotal tells how many exist).', {
         submissionId,
         sections: z
             .array(z.enum(['info', 'builds', 'artwork', 'feedback', 'leaderboard', 'history']))
             .optional()
             .describe('Limit output; default all'),
-    }, READ, async ({ submissionId, sections }) => {
-        const s = await getSubmission(submissionId);
+        buildLimit: z.number().int().min(1).max(500).default(3).describe('How many builds to include, newest first (a live game can have dozens, each with files and QA)'),
+    }, READ, async ({ submissionId, sections, buildLimit }) => {
+        const full = await getSubmission(submissionId);
+        const builds = [...(full.gameBuilds ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const s = { ...full, gameBuilds: builds.slice(0, buildLimit), buildsTotal: builds.length };
         if (!sections?.length)
             return s;
         const pick = (keys) => Object.fromEntries(keys.filter((k) => k in s).map((k) => [k, s[k]]));
@@ -161,7 +193,7 @@ export function registerTools(server, client) {
         if (sections.includes('info'))
             Object.assign(out, pick(['categoryId', 'categoryName', 'tagIds', 'description', 'controls', 'marketingCreativesUrl', 'steamStoreLink', 'appStoreLink', 'playStoreLink', 'multiplayerOptions', 'rawRevenueShareOptions', 'legalFormStatus', 'isFullLaunch', 'isOnBasicLaunch', 'basicLaunchOn', 'basicLaunchExpiresOn', 'basicLaunchEffectiveEndsOn', 'toolsUsed', 'toolsUsedOther', 'createdAt', 'submittedOn']), { gameId: s.game?.id });
         if (sections.includes('builds'))
-            Object.assign(out, pick(['gameBuilds', 'hasPendingBuildUpdate', 'filesChanged']));
+            Object.assign(out, pick(['gameBuilds', 'buildsTotal', 'hasPendingBuildUpdate', 'filesChanged']));
         if (sections.includes('artwork'))
             Object.assign(out, pick(['artworkVersions', 'landscapeCover', 'hasPendingArtUpdate', 'currentArtFeedback', 'allArtFeedback', 'canRunArtworkExperiments', 'hasActiveArtworkExperiment']));
         if (sections.includes('feedback'))
@@ -175,13 +207,31 @@ export function registerTools(server, client) {
     tool('cg_list_categories_and_tags', 'Categories and tags', 'All categories and tags (ids and names) to use as categoryId / tagIds on a submission.', {}, READ, 
     // tags and categories are public: no login needed
     async () => client.graphql(OPERATIONS.gameDetails.document, {}, OPERATIONS.gameDetails.name, false));
-    tool('cg_get_game_business', 'Game business overview', 'The live game record: loader, platform flags, votes, score, plays this week, average playtime, revenue (7d, 30d, all time), SDK usage, revenue-share agreements and business tier. Takes the numeric game id.', { gameId }, READ, async ({ gameId }) => (await client.op('gameBusiness', { id: gameId })).game);
+    tool('cg_get_game_business', 'Game business overview', 'The live game record: loader, platform flags, votes, score, plays this week, average playtime, revenue (7d, 30d, all time), SDK usage, revenue-share agreements and business tier. Takes the numeric game id. ' +
+        'Fields the API refuses for this account (often the revenue-share agreements) are left out and listed in `unavailable`.', { gameId }, READ, async ({ gameId }) => {
+        try {
+            return (await client.op('gameBusiness', { id: gameId })).game;
+        }
+        catch (e) {
+            if (!(e instanceof GraphQLRequestError))
+                throw e;
+            const game = e.data?.game;
+            if (game)
+                return { ...game, unavailable: erroredFields(e) };
+            // The refused field can null the whole game: ask again without the agreements.
+            const doc = OPERATIONS.gameBusiness.document.replace(/\s*revenueShareAgreements\s*\{[^}]*\}/, '');
+            if (doc === OPERATIONS.gameBusiness.document)
+                throw e;
+            const r = await client.graphql(doc, { id: gameId }, OPERATIONS.gameBusiness.name);
+            return { ...r.game, unavailable: ['game.revenueShareAgreements'], note: 'The API refuses the revenue-share agreements (end dates, shares) for this account; the portal shows them.' };
+        }
+    });
     tool('cg_upload_build', 'Upload game build', 'Uploads a local game build (a folder or a .zip; the folder holding index.html becomes the root) to CrazyGames storage and returns `gameFiles` for cg_create_submission / cg_update_submission. You rarely need this directly: those tools take `buildPath` and upload for you.', { buildPath: z.string().describe('Absolute path to the build folder or .zip') }, WRITE, async ({ buildPath }) => {
         const r = await uploadBuild(client, buildPath);
         return { fileCount: r.files.length, totalBytes: r.totalBytes, root: r.root, gameFiles: r.files };
     });
     tool('cg_upload_file', 'Upload image or video', 'Uploads one local file (cover image or gameplay video) and returns the uploaded file { path, size, uploadId }. cg_update_art does this for you.', { filePath: z.string() }, WRITE, async ({ filePath }) => uploadSingleFile(client, filePath));
-    tool('cg_create_submission', 'Create game submission', 'Creates a new draft game (the portal\'s "Submit a game" step 1). Give `buildPath` for a local build (uploaded automatically) or `iframeLink` with gameLoaderType "iframe". Next steps: cg_update_submission (category, tags, description, controls), cg_update_art (covers), cg_update_legal_form, cg_add_qa_result, cg_submit_for_approval. See cg_guide.', {
+    tool('cg_create_submission', 'Create game submission', 'Creates a new draft game (the portal\'s "Submit a game" step 1). Give `buildPath` for a local build (uploaded automatically) or `iframeLink` with gameLoaderType "iframe". Next steps: cg_update_submission (category, tags, description, controls), cg_update_art (covers), cg_update_legal_form, then STOP for the QA step, which a person does in the portal (cg_qa_preview gives the link), and only after they finished it cg_submit_for_approval. See cg_guide.', {
         gameName: z.string(),
         gameLoaderType: z.enum(LOADER_TYPES).describe('Engine. html5 for plain web builds, unity6/unity2022..., godot, construct, iframe (externally hosted), ...'),
         buildPath: z.string().optional().describe('Absolute path to the build folder or .zip'),
@@ -233,9 +283,21 @@ export function registerTools(server, client) {
             ...(a.extra ?? {}),
         };
         const created = (await client.op('submissionCreate', { input })).developerSubmissionCreate;
-        return { id: created.id, slug: created.slug, gameName: created.gameName, status: created.status, gameStatus: created.gameStatus, latestBuild: latestBuild(created)?.id, previewUrl: `${PORTAL_URL}/games/${created.id}` };
+        const b = latestBuild(created);
+        return {
+            id: created.id,
+            slug: created.slug,
+            gameName: created.gameName,
+            status: created.status,
+            gameStatus: created.gameStatus,
+            latestBuild: b?.id,
+            previewUrl: `${PORTAL_URL}/games/${created.id}`,
+            ...(b ? { qaPreviewUrl: qaPreviewUrl(created.id, b.id) } : {}),
+            next: 'Fill info, covers and legal form (cg_update_submission, cg_update_art, cg_update_legal_form). Then STOP: a person does the QA step in the portal with qaPreviewUrl. ' +
+                'Give them the link, end your turn, and call cg_submit_for_approval only after they tell you the QA page is done.',
+        };
     });
-    tool('cg_update_submission', 'Update game submission', 'Changes a game\'s info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` uploads a new build and makes it the new version (then do the QA step: cg_qa_preview). ' +
+    tool('cg_update_submission', 'Update game submission', 'Changes a game\'s info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` (or `changes.gameFiles`) makes a new build version; after that the agent must STOP: a person does the QA step for the build in the portal (the result gives qaPreviewUrl). ' +
         'Fields: gameName, categoryId, tagIds, description, controls, fullscreen, isIOSFriendly, isAndroidFriendly, orientation, isChromebookFriendly, apsDetail {progressType}, unitySaveFileNames, hasIAP, hasLeaderboard, leaderboardGuide, leaderboardOptions, platformAudioMuteSupported, multiplayerOptions, iframeLink, gameLoaderType, steamStoreLink, appStoreLink, playStoreLink, playStoreDownloads, appStoreDownloads, steamDownloads, marketingCreativesUrl, allowEmbed, toolsUsed, toolsUsedOther, gameFiles.', {
         submissionId,
         changes: anyObject.default({}),
@@ -254,6 +316,7 @@ export function registerTools(server, client) {
             return { dryRun: true, input };
         const updated = (await client.op('submissionUpdate', { input })).developerSubmissionUpdate;
         const b = latestBuild(updated);
+        const newBuild = !!buildPath || 'gameFiles' in changes;
         return {
             id: updated.id,
             slug: updated.slug,
@@ -261,7 +324,7 @@ export function registerTools(server, client) {
             gameStatus: updated.gameStatus,
             hasPendingBuildUpdate: updated.hasPendingBuildUpdate,
             latestBuild: b && { id: b.id, status: b.status, createdAt: b.createdAt, files: b.files?.length, hasQaResult: !!b.qaResult },
-            next: buildPath ? 'Do the QA step for latestBuild.id: cg_qa_preview gives the preview link. Then cg_submit_for_approval if the portal still needs it.' : undefined,
+            ...(newBuild && b ? { qaPreviewUrl: qaPreviewUrl(updated.id, b.id), forThePerson: PERSON_STEPS, next: QA_STOP } : {}),
         };
     });
     tool('cg_update_art', 'Update covers & videos', 'Sets cover images (16x9 landscape 1920x1080, 2x3 portrait 800x1200, 1x1 square 800x800) and optional gameplay videos for a game from local files. Covers you leave out keep their current image. Videos need ffprobe on PATH or explicit width/height. On a live game this creates an art update for review.', {
@@ -317,63 +380,34 @@ export function registerTools(server, client) {
         const r = (await client.op('submissionUpdateLegalForm', { input: { id: submissionId, revenueShareInputV3: rs } })).developerSubmissionUpdateLegalForm;
         return { id: r?.id, legalFormStatus: r?.legalFormStatus, rawRevenueShareOptions: r?.rawRevenueShareOptions };
     });
-    tool('cg_qa_preview', 'QA preview link (for the person)', 'Step 1 of QA. Gives the link to the CrazyGames QA preview for a build (latest by default). The person opens it, plays the game on the real CrazyGames page (until gameplay starts, through an ad break, a save, etc.) and tells you whether it works. ' +
-        'They do not need to fill in the QA page that opens after Continue in the preview: you fill the checklist and update notes with cg_add_qa_result once they approve.', { submissionId, gameBuildId: z.string().optional() }, READ, async ({ submissionId, gameBuildId }) => {
+    tool('cg_qa_preview', 'QA preview link and QA status', 'The QA step is done by a person in the portal, never by the agent. This gives the link to the CrazyGames QA preview for a build (latest by default) and the steps for the person, and tells whether the QA result for that build is in. ' +
+        'Give the person qaPreviewUrl and end your turn; when they say they are done, call this again: hasQaResult true (with what the QA tool detected and their update notes) means you can continue.', { submissionId, gameBuildId: z.string().optional() }, READ, async ({ submissionId, gameBuildId }) => {
         const sub = await getSubmission(submissionId);
         const build = gameBuildId ? sub.gameBuilds?.find((b) => b.id === gameBuildId) : latestBuild(sub);
         if (!build)
             throw new Error('No build found on this submission');
-        const url = new URL(`${PREVIEW_BASE}/${submissionId}`);
-        url.searchParams.set('gameBuildId', build.id);
-        url.searchParams.set('qaTool', 'true');
-        url.searchParams.set('role', 'developer');
-        return {
-            previewUrl: url.toString(),
-            gameBuildId: build.id,
-            buildStatus: build.status,
-            hasQaResult: !!build.qaResult,
-            forThePerson: [
-                'Open previewUrl in a browser where you are logged in to the CrazyGames Developer Portal.',
-                'Play until gameplay has started and try what the game uses: ads, banners, saving and reloading, invites, leaderboard, mute. Check on mobile too if the game is mobile friendly.',
-                'Tell the agent it works (or what is wrong). You can close the QA page that opens after Continue; the agent fills it in.',
-            ],
-            next: 'When the person approves: cg_add_qa_result { previewApproved: true, updateNoteText, answers, buildPath }. Run it with dryRun: true first to see which checks need answers.',
-        };
+        const base = { qaPreviewUrl: qaPreviewUrl(submissionId, build.id), gameBuildId: build.id, buildStatus: build.status, hasQaResult: !!build.qaResult };
+        if (build.qaResult)
+            return {
+                ...base,
+                detectedSDKFunctionality: build.qaResult.detectedSDKFunctionality,
+                updateNotes: build.updateNotes,
+                next: 'The person finished QA for this build. Continue: on a live game the update is in review (cg_get_game); a draft goes to review with cg_submit_for_approval.',
+            };
+        return { ...base, forThePerson: PERSON_STEPS, next: QA_STOP };
     });
-    tool('cg_add_qa_result', 'Fill QA checklist and update notes', `Step 2 of QA: records the QA checklist and update notes for a build, as the portal's QA page does after the preview. ` +
-        `Automatic checks are derived from the build: total file size, and SDK calls found by scanning the local build at buildPath (or given in detectedSDKFunctionality). ` +
-        `Manual checks go in answers (true, false, or null for "not available"); answer them from the game's code and from what the person saw in the preview. Run with dryRun: true to get the applicable checks and what is missing, without saving. ` +
-        `Saving requires previewApproved: true, meaning the person played cg_qa_preview and said the game works: never set it otherwise. ` +
-        `On a live game (status not DRAFT) saving the QA result submits the update for review, like Continue in the portal; on a draft, call cg_submit_for_approval afterwards.`, {
+    tool('cg_qa_checklist', 'QA checklist (to prepare the person)', 'Read-only help for the person who does QA: lists the checks the portal QA page will ask for this game (manual ones they answer, automatic ones the QA preview measures while they play) and, with buildPath, the CrazyGames SDK calls found in the local build, i.e. what they should trigger in the preview. ' +
+        'It saves nothing: QA results are filled in and submitted by the person in the portal. You may draft update notes and an ad scenario for them to paste.', {
         submissionId,
         gameBuildId: z.string().optional().describe('Defaults to the latest build'),
-        updateNoteText: z.string().max(2000).optional().describe('What changed in this version, shown to CrazyGames reviewers. Required (5+ characters) for updates of live games.'),
-        answers: z
-            .record(z.union([z.boolean(), z.null(), z.enum(['filtered', 'unmoderated', 'none'])]))
-            .default({})
-            .describe('Manual checks by key, e.g. { "gameplayChecks": true, "noExternalAds": true, "mentionsTermsAndPrivacy": null }. Automatic checks can be overridden here too.'),
         buildPath: z.string().optional().describe('Local build folder (or .html/.js file) to scan for CrazyGames SDK calls'),
-        detectedSDKFunctionality: z.array(z.string()).optional().describe('SDK functions the game calls (overrides the scan), e.g. ["gameplayStart","requestMidgameAd","setItem"]'),
-        adScenario: z.string().max(2000).default('').describe('When and where ads appear. Required (5+ characters) for Full Launch games with ads.'),
-        initialLoadSizeBytes: z.number().int().positive().optional().describe('Bytes downloaded before the first gameplayStart, if measured. Defaults to the build total.'),
-        loadTimeSeconds: z.number().positive().optional().describe('Load time in seconds, if measured (used for iframe games)'),
-        previewApproved: z.literal(true).optional().describe('true only after the person played the cg_qa_preview link and approved. Required unless dryRun.'),
-        dryRun: z.boolean().default(false),
-    }, WRITE, async (a) => {
+    }, READ, async (a) => {
         const sub = await getSubmission(a.submissionId);
         const build = a.gameBuildId ? sub.gameBuilds?.find((b) => b.id === a.gameBuildId) : latestBuild(sub);
         if (!build)
             throw new Error('No build found on this submission');
-        const isDraft = sub.status === 'DRAFT';
-        let scan;
-        if (a.buildPath)
-            scan = await scanBuildForSdk(a.buildPath);
-        const detected = a.detectedSDKFunctionality ?? scan?.detectedSDKFunctionality ?? [];
-        const unknownFns = detected.filter((f) => !SDK_FUNCTIONS.includes(f));
-        if (unknownFns.length)
-            throw new Error(`Unknown SDK function(s): ${unknownFns.join(', ')}. Known: ${SDK_FUNCTIONS.join(', ')}`);
-        if (!a.buildPath && !a.detectedSDKFunctionality && !a.dryRun)
-            throw new Error('Give buildPath (the local build, scanned for SDK calls) or detectedSDKFunctionality, so the automatic checks are based on the game.');
+        const scan = a.buildPath ? await scanBuildForSdk(a.buildPath) : undefined;
+        const detected = scan?.detectedSDKFunctionality ?? build.qaResult?.detectedSDKFunctionality ?? [];
         let usesCustomBuild = null;
         try {
             usesCustomBuild = JSON.parse(build.loaderConfigJson ?? '{}').usesCustomBuildScript ?? false;
@@ -390,50 +424,30 @@ export function registerTools(server, client) {
             sdkInitialized: detected.length > 0 || scan?.sdkLoadedFromUs === true,
             detected,
             loaderType: build.loaderType ?? 'html5',
-            initialLoadSizeBytes: a.initialLoadSizeBytes ?? null,
             totalSizeBytes: build.totalFileSize ?? null,
-            loadTimeSeconds: a.loadTimeSeconds ?? null,
             usesCustomBuild,
         };
-        const r = buildQaResult(ctx, a.answers, a.adScenario);
-        const hasAds = detected.some((f) => ['requestMidgameAd', 'requestRewardedAd', 'requestBanner', 'requestResponsiveBanner', 'clearBanner', 'clearAllBanners'].includes(f));
-        const problems = [];
-        if (r.missing.length)
-            problems.push(`Answer these checks in answers: ${r.missing.map((m) => m.key).join(', ')}`);
-        if (!isDraft && (a.updateNoteText ?? '').trim().length < 5)
-            problems.push('updateNoteText (5+ characters) is required for an update of a live game');
-        if (ctx.isFullLaunch && hasAds && a.adScenario.trim().length < 5)
-            problems.push('adScenario (5+ characters) is required: the game shows ads');
-        const qaResult = { ...r.qaResult, ...(scan && scan.sdkLoadedFromUs !== null ? { sdkLoadedFromUs: scan.sdkLoadedFromUs } : {}) };
-        const summary = {
-            gameBuildId: build.id,
-            submissionStatus: sub.status,
-            isFullLaunch: ctx.isFullLaunch,
-            detectedSDKFunctionality: detected,
-            ...(scan ? { scan: { files: scan.scannedFiles, sdkLoadedFromUs: scan.sdkLoadedFromUs, note: scan.note } } : {}),
-            checklist: r.checklist,
-            missing: r.missing,
-            failingChecks: r.failing,
-            ...(problems.length ? { problems } : {}),
-            ...(qaResult.sdkLoadedFromUs === false ? { warning: `The SDK should be loaded from https://${'sdk.crazygames.com/crazygames-sdk-v3.js'} to get automatic updates.` } : {}),
-        };
-        if (a.dryRun)
-            return { dryRun: true, ...summary };
-        if (problems.length)
-            throw new Error(problems.join('. '));
-        if (a.previewApproved !== true)
-            throw new Error('previewApproved: true is required: first give the person the cg_qa_preview link, let them play it, and save only after they approve.');
-        const saved = (await client.op('submissionAddQAResultAndNote', {
-            input: { id: a.submissionId, gameBuildId: build.id, qaResult, updateNoteText: (a.updateNoteText ?? '').trim() },
-        })).developerSubmissionAddQAResultAndNote;
+        const checks = applicableChecks(ctx);
+        const hasAds = detected.some((f) => f.startsWith('request') && /Ad$|Banner$/.test(f));
         return {
-            saved: true,
-            status: saved?.status,
-            ...summary,
-            next: isDraft ? 'cg_submit_for_approval to send the game to review.' : 'The update was submitted for review (check with cg_get_game).',
+            gameBuildId: build.id,
+            qaPreviewUrl: qaPreviewUrl(a.submissionId, build.id),
+            triggerInPreview: detected,
+            ...(scan ? { scan: { files: scan.scannedFiles, sdkLoadedFromUs: scan.sdkLoadedFromUs, note: scan.note } } : {}),
+            personAnswers: checks.filter((k) => k.type === 'manual').map((k) => ({ key: k.key, check: k.label, ...(k.values ? { values: k.values } : {}) })),
+            measuredByPreview: checks.filter((k) => k.type === 'automatic').map((k) => ({ key: k.key, check: k.label })),
+            updateNotesRequired: sub.status !== 'DRAFT',
+            adScenarioRequired: !!sub.isFullLaunch && hasAds,
+            next: QA_STOP,
         };
     });
-    tool('cg_submit_for_approval', 'Submit for review', 'Sends a draft (or an update) to CrazyGames for review. Requires info, details, covers, legal form and QA to be complete; the error lists what is missing.', { submissionId }, WRITE, async ({ submissionId }) => client.op('submissionSubmitForApproval', { input: { id: submissionId } }));
+    tool('cg_submit_for_approval', 'Submit for review', 'Sends a draft (or an update) to CrazyGames for review. Requires info, details, covers, legal form and QA to be complete; the error lists what is missing. Refuses while the latest build has no QA result: a person must do the QA step in the portal first (cg_qa_preview).', { submissionId }, WRITE, async ({ submissionId }) => {
+        const sub = await getSubmission(submissionId);
+        const b = latestBuild(sub);
+        if (b && !b.qaResult)
+            throw new Error(`Build ${b.id} has no QA result yet. ${QA_STOP} qaPreviewUrl: ${qaPreviewUrl(submissionId, b.id)}`);
+        return client.op('submissionSubmitForApproval', { input: { id: submissionId } });
+    });
     tool('cg_release', 'Release game', 'Releases an approved game (or approved update) to players, for developers with release rights. Check cg_get_game first (status, developer.hasReleaseRights).', { submissionId }, WRITE, async ({ submissionId }) => {
         const r = (await client.op('submissionRelease', { input: { id: submissionId } })).developerSubmissionRelease;
         return { id: r?.id, status: r?.status, gameStatus: r?.gameStatus };
@@ -625,7 +639,11 @@ export function registerTools(server, client) {
     });
     tool('cg_export_feedback', 'Export feedback (CSV)', 'Starts a CSV export of a game\'s feedback matching a filter, or with list: true shows previous exports with their status and download URL.', { gameId, filter: feedbackFilter, list: z.boolean().default(false) }, WRITE, async ({ gameId, filter, list }) => list ? (await client.op('feedbackExports', { gameId })).gameFeedbackExports : (await client.op('feedbackExport', { gameId, filter })).exportGameFeedback);
     // ===== Escape hatches =====
-    tool('cg_graphql', 'Raw GraphQL', 'Runs any GraphQL query or mutation against the CrazyGames API (graph.crazygames.com) as the logged-in developer. Use cg_schema to look up types. For anything the other tools do not cover.', { query: z.string(), variables: anyObject.optional(), authenticated: z.boolean().default(true) }, WRITE, async ({ query, variables, authenticated }) => client.graphql(query, variables ?? {}, undefined, authenticated));
+    tool('cg_graphql', 'Raw GraphQL', 'Runs any GraphQL query or mutation against the CrazyGames API (graph.crazygames.com) as the logged-in developer. Use cg_schema to look up types. For anything the other tools do not cover. Refuses QA results: a person does QA in the portal.', { query: z.string(), variables: anyObject.optional(), authenticated: z.boolean().default(true) }, WRITE, async ({ query, variables, authenticated }) => {
+        if (/QAResult/i.test(query) && /\bmutation\b/i.test(query))
+            throw new Error(`QA results cannot be written through this server. ${QA_STOP}`);
+        return client.graphql(query, variables ?? {}, undefined, authenticated);
+    });
     tool('cg_schema', 'Explore API schema', 'Looks up the CrazyGames GraphQL schema: `type` prints a type with its fields/arguments/enum values; `search` lists root queries/mutations and types whose name matches (e.g. "feedback", "leaderboard"). Uses the live schema, falling back to the bundled snapshot.', { type: z.string().optional(), search: z.string().optional() }, READ, async ({ type, search }) => {
         if (type)
             return describeType(type);

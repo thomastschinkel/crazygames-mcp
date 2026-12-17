@@ -21,8 +21,9 @@ You: Build the game, upload it to CrazyGames as a new version and tell me how
 
 Agent: npm run build ✓
        cg_update_submission { buildPath: "./dist" } → 37 files uploaded, new build 8f2c…
-       cg_qa_preview → you play the preview and say "works"
-       cg_add_qa_result → agent fills the QA checklist and update notes
+       → stops: "QA is yours: <preview link>"
+You:   (play the preview, fill in the QA page, submit) done
+Agent: cg_qa_preview → QA result is in, update in review
        cg_game_stats { period: YESTERDAY } vs LAST_7_DAYS → 4,210 players (+12%),
        avg playtime 9m 40s (top 20% benchmark: 11m), D1 retention 18.3% …
 ```
@@ -33,7 +34,7 @@ Everything in the Developer Portal dashboard, as **52 tools** ([full reference](
 
 | Dashboard area | Tools |
 |---|---|
-| **Games & submissions** | List games, read every field of a game (builds, QA, review feedback, status history), create a submission, edit info/category/tags/description/controls/platform flags/multiplayer, revenue-share form, QA preview link and QA checklist, submit for review, release, restart Basic Launch, delete |
+| **Games & submissions** | List games, read every field of a game (builds, QA, review feedback, status history), create a submission, edit info/category/tags/description/controls/platform flags/multiplayer, revenue-share form, QA preview link and QA status (QA itself is done by you in the portal), submit for review, release, restart Basic Launch, delete |
 | **Builds** | Upload a build folder or `.zip` (Unity, Godot, Construct, GameMaker, Defold, Cocos, PlayCanvas, GDevelop, plain HTML5, …) straight from disk, or point to an iframe URL; discard draft builds |
 | **Art** | Upload 16:9 / 2:3 / 1:1 covers and landscape/portrait gameplay videos, list art versions with feedback |
 | **Artwork A/B tests** | Create, start, stop, inspect results (CTR, conversion, playtime per arm, by device and new/returning users), pick the winner |

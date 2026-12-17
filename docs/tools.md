@@ -15,7 +15,7 @@
 
 ### `cg_auth_status` · Auth status _(read-only)_
 
-Shows whether this server is logged in to the CrazyGames Developer Portal and as whom, plus how to log in.
+Shows whether this server is logged in to the CrazyGames Developer Portal and as whom, plus how to log in, and which server version runs (restartNeeded when a newer one is installed).
 
 ### `cg_login` · Log in (email + password) _(writes)_
 
@@ -106,12 +106,13 @@ All your games/submissions: id (submission UUID), slug, name, game status (SUBMI
 
 ### `cg_get_game` · Get game / submission _(read-only)_
 
-Everything the portal shows for one game: info, category & tags, description, controls, store links, status history, launch phase dates, revenue-share form, multiplayer options, leaderboard config, art versions & feedback, every build (files, platform flags, QA results, review feedback) and reviewer feedback. Use `sections` to trim the output.
+Everything the portal shows for one game: info, category & tags, description, controls, store links, status history, launch phase dates, revenue-share form, multiplayer options, leaderboard config, art versions & feedback, builds (files, platform flags, QA results, review feedback) and reviewer feedback. Use `sections` to trim the output. Builds come newest first, the latest 3 by default (`buildLimit`; buildsTotal tells how many exist).
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
 | `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
 | `sections` | array |  | Limit output; default all |
+| `buildLimit` | integer |  | How many builds to include, newest first (a live game can have dozens, each with files and QA) Default `3`. |
 
 ### `cg_list_categories_and_tags` · Categories and tags _(read-only)_
 
@@ -119,7 +120,7 @@ All categories and tags (ids and names) to use as categoryId / tagIds on a submi
 
 ### `cg_get_game_business` · Game business overview _(read-only)_
 
-The live game record: loader, platform flags, votes, score, plays this week, average playtime, revenue (7d, 30d, all time), SDK usage, revenue-share agreements and business tier. Takes the numeric game id.
+The live game record: loader, platform flags, votes, score, plays this week, average playtime, revenue (7d, 30d, all time), SDK usage, revenue-share agreements and business tier. Takes the numeric game id. Fields the API refuses for this account (often the revenue-share agreements) are left out and listed in `unavailable`.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
@@ -127,7 +128,7 @@ The live game record: loader, platform flags, votes, score, plays this week, ave
 
 ### `cg_create_submission` · Create game submission _(writes)_
 
-Creates a new draft game (the portal's "Submit a game" step 1). Give `buildPath` for a local build (uploaded automatically) or `iframeLink` with gameLoaderType "iframe". Next steps: cg_update_submission (category, tags, description, controls), cg_update_art (covers), cg_update_legal_form, cg_add_qa_result, cg_submit_for_approval. See cg_guide.
+Creates a new draft game (the portal's "Submit a game" step 1). Give `buildPath` for a local build (uploaded automatically) or `iframeLink` with gameLoaderType "iframe". Next steps: cg_update_submission (category, tags, description, controls), cg_update_art (covers), cg_update_legal_form, then STOP for the QA step, which a person does in the portal (cg_qa_preview gives the link), and only after they finished it cg_submit_for_approval. See cg_guide.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
@@ -153,7 +154,7 @@ Creates a new draft game (the portal's "Submit a game" step 1). Give `buildPath`
 
 ### `cg_update_submission` · Update game submission _(writes)_
 
-Changes a game's info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` uploads a new build and makes it the new version (then do the QA step: cg_qa_preview). Fields: gameName, categoryId, tagIds, description, controls, fullscreen, isIOSFriendly, isAndroidFriendly, orientation, isChromebookFriendly, apsDetail {progressType}, unitySaveFileNames, hasIAP, hasLeaderboard, leaderboardGuide, leaderboardOptions, platformAudioMuteSupported, multiplayerOptions, iframeLink, gameLoaderType, steamStoreLink, appStoreLink, playStoreLink, playStoreDownloads, appStoreDownloads, steamDownloads, marketingCreativesUrl, allowEmbed, toolsUsed, toolsUsedOther, gameFiles.
+Changes a game's info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` (or `changes.gameFiles`) makes a new build version; after that the agent must STOP: a person does the QA step for the build in the portal (the result gives qaPreviewUrl). Fields: gameName, categoryId, tagIds, description, controls, fullscreen, isIOSFriendly, isAndroidFriendly, orientation, isChromebookFriendly, apsDetail {progressType}, unitySaveFileNames, hasIAP, hasLeaderboard, leaderboardGuide, leaderboardOptions, platformAudioMuteSupported, multiplayerOptions, iframeLink, gameLoaderType, steamStoreLink, appStoreLink, playStoreLink, playStoreDownloads, appStoreDownloads, steamDownloads, marketingCreativesUrl, allowEmbed, toolsUsed, toolsUsedOther, gameFiles.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
@@ -212,36 +213,28 @@ Fills the submission's revenue-share (legal) form: eligibility, exclusivity, whe
 | `suitableForChildren` | boolean | yes |  |
 | `hasCustomContract` | boolean |  |  Default `false`. |
 
-### `cg_qa_preview` · QA preview link (for the person) _(read-only)_
+### `cg_qa_preview` · QA preview link and QA status _(read-only)_
 
-Step 1 of QA. Gives the link to the CrazyGames QA preview for a build (latest by default). The person opens it, plays the game on the real CrazyGames page (until gameplay starts, through an ad break, a save, etc.) and tells you whether it works. They do not need to fill in the QA page that opens after Continue in the preview: you fill the checklist and update notes with cg_add_qa_result once they approve.
+The QA step is done by a person in the portal, never by the agent. This gives the link to the CrazyGames QA preview for a build (latest by default) and the steps for the person, and tells whether the QA result for that build is in. Give the person qaPreviewUrl and end your turn; when they say they are done, call this again: hasQaResult true (with what the QA tool detected and their update notes) means you can continue.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
 | `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
 | `gameBuildId` | string |  |  |
 
-### `cg_add_qa_result` · Fill QA checklist and update notes _(writes)_
+### `cg_qa_checklist` · QA checklist (to prepare the person) _(read-only)_
 
-Step 2 of QA: records the QA checklist and update notes for a build, as the portal's QA page does after the preview. Automatic checks are derived from the build: total file size, and SDK calls found by scanning the local build at buildPath (or given in detectedSDKFunctionality). Manual checks go in answers (true, false, or null for "not available"); answer them from the game's code and from what the person saw in the preview. Run with dryRun: true to get the applicable checks and what is missing, without saving. Saving requires previewApproved: true, meaning the person played cg_qa_preview and said the game works: never set it otherwise. On a live game (status not DRAFT) saving the QA result submits the update for review, like Continue in the portal; on a draft, call cg_submit_for_approval afterwards.
+Read-only help for the person who does QA: lists the checks the portal QA page will ask for this game (manual ones they answer, automatic ones the QA preview measures while they play) and, with buildPath, the CrazyGames SDK calls found in the local build, i.e. what they should trigger in the preview. It saves nothing: QA results are filled in and submitted by the person in the portal. You may draft update notes and an ad scenario for them to paste.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
 | `submissionId` | string | yes | Submission UUID (the id from cg_list_games) |
 | `gameBuildId` | string |  | Defaults to the latest build |
-| `updateNoteText` | string |  | What changed in this version, shown to CrazyGames reviewers. Required (5+ characters) for updates of live games. |
-| `answers` | object |  | Manual checks by key, e.g. { "gameplayChecks": true, "noExternalAds": true, "mentionsTermsAndPrivacy": null }. Automatic checks can be overridden here too. Default `{}`. |
 | `buildPath` | string |  | Local build folder (or .html/.js file) to scan for CrazyGames SDK calls |
-| `detectedSDKFunctionality` | array |  | SDK functions the game calls (overrides the scan), e.g. ["gameplayStart","requestMidgameAd","setItem"] |
-| `adScenario` | string |  | When and where ads appear. Required (5+ characters) for Full Launch games with ads. Default `""`. |
-| `initialLoadSizeBytes` | integer |  | Bytes downloaded before the first gameplayStart, if measured. Defaults to the build total. |
-| `loadTimeSeconds` | number |  | Load time in seconds, if measured (used for iframe games) |
-| `previewApproved` | `true` |  | true only after the person played the cg_qa_preview link and approved. Required unless dryRun. |
-| `dryRun` | boolean |  |  Default `false`. |
 
 ### `cg_submit_for_approval` · Submit for review _(writes)_
 
-Sends a draft (or an update) to CrazyGames for review. Requires info, details, covers, legal form and QA to be complete; the error lists what is missing.
+Sends a draft (or an update) to CrazyGames for review. Requires info, details, covers, legal form and QA to be complete; the error lists what is missing. Refuses while the latest build has no QA result: a person must do the QA step in the portal first (cg_qa_preview).
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
@@ -493,7 +486,7 @@ Starts a CSV export of a game's feedback matching a filter, or with list: true s
 
 ### `cg_graphql` · Raw GraphQL _(writes)_
 
-Runs any GraphQL query or mutation against the CrazyGames API (graph.crazygames.com) as the logged-in developer. Use cg_schema to look up types. For anything the other tools do not cover.
+Runs any GraphQL query or mutation against the CrazyGames API (graph.crazygames.com) as the logged-in developer. Use cg_schema to look up types. For anything the other tools do not cover. Refuses QA results: a person does QA in the portal.
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|

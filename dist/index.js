@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Auth } from './auth.js';
 import { CrazyGamesClient } from './client.js';
 import { registerTools } from './tools.js';
-const VERSION = '0.1.2';
+import { VERSION } from './version.js';
 async function main() {
     const args = process.argv.slice(2);
     if (args.includes('--version') || args.includes('-v')) {

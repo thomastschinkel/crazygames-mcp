@@ -12,6 +12,36 @@ export class GraphQLRequestError extends Error {
   }
 }
 
+/**
+ * One line per distinct message: the API often repeats "An error occurred." for every field it refuses,
+ * so identical messages are counted and the fields they hit (path without list indexes) listed once.
+ */
+export function summarizeErrors(errors: Array<{ message: string; path?: unknown; extensions?: unknown }>): string {
+  const groups = new Map<string, { count: number; fields: Set<string> }>();
+  for (const e of errors) {
+    const code = (e.extensions as any)?.code;
+    const key = `${e.message}${code ? ` [${code}]` : ''}`;
+    const g = groups.get(key) ?? { count: 0, fields: new Set<string>() };
+    g.count++;
+    if (Array.isArray(e.path)) g.fields.add(e.path.filter((p) => typeof p === 'string').join('.'));
+    groups.set(key, g);
+  }
+  return [...groups]
+    .map(([key, g]) => {
+      const fields = [...g.fields].filter(Boolean);
+      const shown = fields.slice(0, 5).join(', ') + (fields.length > 5 ? `, +${fields.length - 5} more` : '');
+      return `${key}${g.count > 1 ? ` (x${g.count})` : ''}${fields.length ? ` at ${shown}` : ''}`;
+    })
+    .join('; ');
+}
+
+/** Field paths the API refused, e.g. ["game.revenueShareAgreements"]. */
+export function erroredFields(err: GraphQLRequestError): string[] {
+  const out = new Set<string>();
+  for (const e of err.errors as Array<{ path?: unknown }>) if (Array.isArray(e.path)) out.add(e.path.filter((p) => typeof p === 'string').join('.'));
+  return [...out];
+}
+
 export class CrazyGamesClient {
   constructor(readonly auth: Auth) {}
 
@@ -38,12 +68,7 @@ export class CrazyGamesClient {
       throw new Error(`CrazyGames API returned HTTP ${res.status}: ${text.slice(0, 500)}`);
     }
     if (json.errors?.length) {
-      const msg = json.errors
-        .map((e) => {
-          const code = (e.extensions as any)?.code;
-          return `${e.message}${code ? ` [${code}]` : ''}${e.path ? ` at ${JSON.stringify(e.path)}` : ''}`;
-        })
-        .join('; ');
+      const msg = summarizeErrors(json.errors);
       throw new GraphQLRequestError(
         `CrazyGames API error: ${msg}` +
           (msg.includes('An error occurred') ? ' (the API hides details; usually a permission problem, a wrong id, or a value it rejects)' : ''),
