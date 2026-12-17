@@ -14,15 +14,14 @@ What the agent does:
 4. `cg_update_submission`: category, tags, description, controls.
 5. `cg_update_art`: the three covers (+ videos).
 6. `cg_update_legal_form`: revenue-share answers (the agent should ask you about exclusivity).
-7. `cg_qa_preview`: the agent gives you the QA preview link. You play the game there and tell the agent it works.
-   Then `cg_add_qa_result`: the agent fills the QA checklist (automatic checks from the build, manual checks from the code and what you saw) and the update notes.
-8. `cg_submit_for_approval`.
+7. `cg_qa_preview`: the agent gives you the QA preview link and stops. You play the game there, fill in the QA page and submit it, then tell the agent you are done.
+8. `cg_submit_for_approval` (only once the build has your QA result).
 
 ## Ship an update
 
 > Build the game and upload it as a new version of "neon-drift" with the note "New level 12, fixes Safari audio". Then submit it.
 
-`cg_update_submission { submissionId, buildPath }` → `cg_qa_preview` (you play the preview and say it works) → `cg_add_qa_result` (the agent fills the checklist and the update note; for a live game this submits the update for review) → `cg_release` if you have release rights and it is approved.
+`cg_update_submission { submissionId, buildPath }` → the agent stops and gives you the QA preview link → you play it, fill in the QA page with the update notes and submit (for a live game this sends the update to review) → you tell the agent → `cg_qa_preview` confirms the QA result → `cg_release` if you have release rights and it is approved.
 
 Tip: add this to your project's `CLAUDE.md` / `AGENTS.md` so every agent knows the routine:
 
@@ -30,7 +29,7 @@ Tip: add this to your project's `CLAUDE.md` / `AGENTS.md` so every agent knows t
 ## Releasing to CrazyGames
 Use the crazygames MCP tools. Game: neon-drift (submission id 1a2b…).
 Build with `npm run build:web` (output ./dist), then cg_update_submission with buildPath ./dist.
-Then give me the cg_qa_preview link. After I say it works, fill the QA checklist and update notes with cg_add_qa_result.
+Then stop and give me the QA preview link. I do the QA page myself; continue when I say I'm done.
 ```
 
 ## Check how a game is doing
@@ -69,10 +68,10 @@ Then give me the cg_qa_preview link. After I say it works, fill the QA checklist
 
 ## How QA works
 
-Every new build goes through CrazyGames' QA step before review. With this MCP, you only play; the agent does the paperwork.
+Every new build goes through CrazyGames' QA step before review. **You do the QA step; the agent never does.** Only the QA preview sees what the build really does at runtime (which SDK calls fire: ads, saves, leaderboard scores, invites), so a checklist filled in by an agent would claim things nobody measured.
 
-1. **You play the preview.** `cg_qa_preview` returns `https://www.crazygames.com/preview/<submissionId>?gameBuildId=<build>&qaTool=true&role=developer`. It runs the build inside the real CrazyGames page. Play until gameplay starts and try what the game uses (ads, saving, invites, mute; mobile if it is mobile friendly). Then tell the agent it works, or what is wrong. You can close the QA page that opens after **Continue**.
-2. **The agent fills the checklist.** `cg_add_qa_result { buildPath, dryRun: true }` lists the checks that apply to this game. Automatic checks come from the build: its file size, and the CrazyGames SDK calls found in the code (for Unity builds the agent passes them). The agent answers the manual checks from the code and from what you reported, writes the update notes and ad scenario, and saves with `previewApproved: true`. The tool refuses to save without it.
-3. **Review.** On a live game, saving the QA result submits the update for review, exactly like **Continue** on the portal's QA page. A new game goes to review with `cg_submit_for_approval`.
+1. **The agent stops.** After a new build (`cg_update_submission` with `buildPath`, or `cg_create_submission`) the result contains `qaPreviewUrl` and the instruction to stop. The agent gives you the link and ends its turn.
+2. **You do QA in the portal.** The link opens `https://www.crazygames.com/preview/<submissionId>?gameBuildId=<build>&qaTool=true&role=developer`, the build inside the real CrazyGames page with the QA tool. Play until gameplay starts and trigger what the game uses (midgame and rewarded ads, saving and reloading, leaderboard score, invites, mute; mobile if it is mobile friendly). Press **Continue**, answer the checklist, enter the update notes (and ad scenario) and submit. The agent can prepare for this with `cg_qa_checklist` (the checks for this game, the SDK calls found in the build, draft notes for you to paste).
+3. **The agent continues.** Tell it you are done. `cg_qa_preview` then shows `hasQaResult: true` with what the QA tool detected and your notes. On a live game the update is in review; a new game goes to review with `cg_submit_for_approval`, which refuses while there is no QA result.
 
-Why not the portal's QA page? It starts empty: it cannot be pre-filled, so every check and the notes would have to be clicked and typed by hand. The difference from the portal: the preview also measures load time and memory at runtime. The agent records the static measurements instead, and CrazyGames runs its own QA during review.
+No tool writes a QA result, and `cg_graphql` refuses QA mutations.

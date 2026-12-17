@@ -5,7 +5,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,16 +16,18 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = mkdtempSync(join(tmpdir(), 'cg-mcp-test-'));
+const clients = [];
 
 async function startMcp(env = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(root, 'dist/index.js')],
-    env: { PATH: process.env.PATH, HOME: tmp, CRAZYGAMES_MCP_CONFIG_DIR: join(tmp, 'config'), ...env },
+    env: { PATH: process.env.PATH, HOME: tmp, CRAZYGAMES_MCP_CONFIG_DIR: join(tmp, 'config'), CRAZYGAMES_RETRY_MS: '0', ...env },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'test', version: '1.0.0' });
   await client.connect(transport);
+  clients.push(client); // closed in after(), also when a test fails before its own close()
   return client;
 }
 
@@ -41,7 +43,10 @@ const call = async (client, name, args = {}) => {
   return { isError: !!r.isError, json, text };
 };
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(async () => {
+  await Promise.allSettled(clients.map((c) => c.close()));
+  rmSync(tmp, { recursive: true, force: true });
+});
 
 test('lists all tools with descriptions and annotations', async () => {
   const client = await startMcp();
@@ -102,7 +107,10 @@ test('lists categories and tags without login (live API)', { skip: !!process.env
 
 let mock;
 const seen = { graphql: [], puts: {}, checks: [], uploads: [], auth: new Set() };
+/** Paths whose next PUT the mock storage drops (simulates a network error), and how often. */
+const failPuts = new Map();
 const SUB_ID = '11111111-2222-3333-4444-555555555555';
+let subOverrides = {};
 
 function fakeSubmission(overrides = {}) {
   return {
@@ -169,15 +177,31 @@ before(async () => {
     if (url.pathname === '/graphql') {
       const q = JSON.parse(body.toString());
       seen.graphql.push(q);
-      switch (q.operationName) {
+      switch (q.operationName ?? q.query.match(/^\s*(?:query|mutation)\s+(\w+)/)?.[1]) {
         case 'developerSubmissionCreate':
           return json({ data: { developerSubmissionCreate: { ...fakeSubmission({ status: 'DRAFT', gameStatus: 'SUBMISSION' }), id: 'new-sub' } } });
         case 'GetMySubmission':
-          return json({ data: { me: { id: 'dev', submission: fakeSubmission() } } });
+          return json({ data: { me: { id: 'dev', submission: fakeSubmission(subOverrides) } } });
         case 'developerSubmissionUpdate':
           return json({ data: { developerSubmissionUpdate: fakeSubmission({ hasPendingBuildUpdate: true }) } });
         case 'developerSubmissionAddQAResultAndNote':
           return json({ data: { developerSubmissionAddQAResultAndNote: { id: SUB_ID, status: 'IN_REVIEW' } } });
+        case 'GetMySubmissions':
+          return json({
+            data: {
+              me: {
+                submissions: [
+                  { id: SUB_ID, slug: 'test-game', landscapeCover: { path: 'test-game_16x9/cover.png' } },
+                  { id: 'draft', slug: 'draft-game', landscapeCover: { temporaryUrl: 'temporary-download/' + 'x'.repeat(300) + '/cover.png' } },
+                ],
+              },
+            },
+          });
+        case 'GetGameBusiness':
+          // The real API refuses the agreements for developers and nulls the game with one error per field.
+          if (q.query.includes('revenueShareAgreements'))
+            return json({ data: { game: null }, errors: Array.from({ length: 4 }, (_, i) => ({ message: 'An error occurred.', path: ['game', 'revenueShareAgreements', i, 'endsOn'] })) });
+          return json({ data: { game: { id: 42, slug: 'test-game', playsThisWeek: 1000 } } });
         case 'DeveloperSubmissionUpdateArt':
           return json({ data: { developerSubmissionUpdateArt: { id: SUB_ID, hasPendingArtUpdate: true } } });
         default:
@@ -195,6 +219,11 @@ before(async () => {
       );
     }
     if (url.pathname.startsWith('/s3/') && req.method === 'PUT') {
+      const key = url.pathname.slice(4);
+      if (failPuts.get(key) > 0) {
+        failPuts.set(key, failPuts.get(key) - 1);
+        return req.socket.destroy(); // the client sees 'fetch failed'
+      }
       assert.equal(req.headers['if-none-match'], '*');
       assert.equal(req.headers.authorization, undefined, 'presigned PUT must not carry the Firebase token');
       seen.puts[url.pathname.slice(4)] = { body, headers: req.headers };
@@ -302,19 +331,53 @@ test('update art replaces only the covers given', async () => {
   await client.close();
 });
 
-test('qa preview link points at the latest build with the QA tool on', async () => {
+test('qa preview link points at the latest build with the QA tool on, and tells the agent to stop', async () => {
   const client = await startMcp(mockEnv());
   const r = await call(client, 'cg_qa_preview', { submissionId: SUB_ID });
   assert.equal(r.isError, false, r.text);
-  const u = new URL(r.json.previewUrl);
+  const u = new URL(r.json.qaPreviewUrl);
   assert.equal(u.origin + u.pathname, `https://www.crazygames.com/preview/${SUB_ID}`);
   assert.equal(u.searchParams.get('gameBuildId'), 'build-old');
   assert.equal(u.searchParams.get('qaTool'), 'true');
   assert.equal(u.searchParams.get('role'), 'developer');
+  assert.equal(r.json.hasQaResult, false);
+  assert.match(r.json.next, /^STOP HERE/);
+  assert.ok(r.json.forThePerson.length >= 3);
   await client.close();
 });
 
-test('QA result: the agent fills checklist and notes from the build, saving only after the preview was approved', async () => {
+test('qa preview reports the QA result the person submitted', async () => {
+  const build = fakeSubmission().gameBuilds[0];
+  subOverrides = { gameBuilds: [{ ...build, qaResult: { detectedSDKFunctionality: ['gameplayStart', 'requestMidgameAd'] }, updateNotes: 'New level 12' }] };
+  try {
+    const client = await startMcp(mockEnv());
+    const r = await call(client, 'cg_qa_preview', { submissionId: SUB_ID });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.json.hasQaResult, true);
+    assert.deepEqual(r.json.detectedSDKFunctionality, ['gameplayStart', 'requestMidgameAd']);
+    assert.equal(r.json.updateNotes, 'New level 12');
+    assert.doesNotMatch(r.json.next, /STOP/);
+    await client.close();
+  } finally {
+    subOverrides = {};
+  }
+});
+
+test('a new build makes the agent stop for the person to do QA', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cg-build-'));
+  writeFileSync(join(dir, 'index.html'), '<html></html>');
+  const client = await startMcp(mockEnv());
+  const r = await call(client, 'cg_update_submission', { submissionId: SUB_ID, buildPath: dir });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.json.next, /^STOP HERE/);
+  assert.equal(new URL(r.json.qaPreviewUrl).searchParams.get('qaTool'), 'true');
+  const info = await call(client, 'cg_update_submission', { submissionId: SUB_ID, changes: { description: 'x' } });
+  assert.equal(info.json.next, undefined, 'a text change needs no QA');
+  assert.equal(info.json.qaPreviewUrl, undefined);
+  await client.close();
+});
+
+test('no tool writes QA results: checklist is read-only, submit and raw GraphQL refuse', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cg-qa-'));
   writeFileSync(join(dir, 'index.html'), '<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script><script src="game.js"></script>');
   writeFileSync(
@@ -322,43 +385,97 @@ test('QA result: the agent fills checklist and notes from the build, saving only
     'const sdk=window.CrazyGames.SDK;await sdk.init();sdk.game.gameplayStart();sdk.ad.requestAd("midgame",cb);sdk.data.setItem("lvl",2);sdk.game.addSettingsChangeListener(f);sdk.game.gameplayStop();',
   );
   const client = await startMcp(mockEnv());
-  const base = { submissionId: SUB_ID, buildPath: dir };
-
-  const dry = await call(client, 'cg_add_qa_result', { ...base, dryRun: true });
-  assert.equal(dry.isError, false, dry.text);
-  assert.deepEqual(dry.json.detectedSDKFunctionality, ['audioChanged', 'gameplayStart', 'gameplayStop', 'requestMidgameAd', 'setItem']);
-  assert.equal(dry.json.scan.sdkLoadedFromUs, true);
-  const missing = dry.json.missing.map((m) => m.key);
-  for (const k of ['firstGameplayStart', 'gameplayChecks', 'noExternalAds', 'adsPlacedCorrectly', 'adBlockSupported', 'landsUserInGameplay']) assert.ok(missing.includes(k), k);
-  assert.ok(!missing.includes('IAPWorksCorrectly'), 'no IAP checks for a game without IAP');
-  assert.ok(!missing.includes('friendInvitationFlows'), 'no multiplayer checks for a single-player game');
-
-  const answers = Object.fromEntries(missing.map((k) => [k, true]));
-  answers.mentionsTermsAndPrivacy = null;
-  answers.useCzyUsernameAndAvatar = null;
-  const full = { ...base, answers, updateNoteText: 'New level 12, Safari audio fix', adScenario: 'Midgame ad between levels' };
-
-  const noApproval = await call(client, 'cg_add_qa_result', full);
-  assert.equal(noApproval.isError, true);
-  assert.match(noApproval.text, /previewApproved/);
-  const noNotes = await call(client, 'cg_add_qa_result', { ...full, updateNoteText: 'abc', previewApproved: true });
-  assert.equal(noNotes.isError, true, 'live game updates need notes');
+  const { tools } = await client.listTools();
+  assert.ok(!tools.some((t) => t.name === 'cg_add_qa_result'));
+  assert.equal(tools.find((t) => t.name === 'cg_qa_checklist').annotations.readOnlyHint, true);
 
   seen.graphql.length = 0;
-  const ok = await call(client, 'cg_add_qa_result', { ...full, previewApproved: true });
+  const c = await call(client, 'cg_qa_checklist', { submissionId: SUB_ID, buildPath: dir });
+  assert.equal(c.isError, false, c.text);
+  assert.deepEqual(c.json.triggerInPreview, ['audioChanged', 'gameplayStart', 'gameplayStop', 'requestMidgameAd', 'setItem']);
+  const keys = c.json.personAnswers.map((k) => k.key);
+  for (const k of ['firstGameplayStart', 'gameplayChecks', 'noExternalAds', 'adsPlacedCorrectly', 'adBlockSupported', 'landsUserInGameplay']) assert.ok(keys.includes(k), k);
+  assert.ok(!keys.includes('IAPWorksCorrectly'), 'no IAP checks for a game without IAP');
+  assert.ok(!keys.includes('friendInvitationFlows'), 'no multiplayer checks for a single-player game');
+  assert.equal(c.json.adScenarioRequired, true);
+  assert.ok(seen.graphql.every((q) => q.operationName === 'GetMySubmission'), 'checklist only reads');
+
+  const submit = await call(client, 'cg_submit_for_approval', { submissionId: SUB_ID });
+  assert.equal(submit.isError, true);
+  assert.match(submit.text, /no QA result/);
+
+  const raw = await call(client, 'cg_graphql', { query: 'mutation($input: DeveloperSubmissionAddQAResultAndNoteInput!) { developerSubmissionAddQAResultAndNote(input: $input) { id } }', variables: { input: {} } });
+  assert.equal(raw.isError, true);
+  assert.match(raw.text, /cannot be written/);
+  assert.ok(!seen.graphql.some((q) => /mutation[\s\S]*AddQAResult/i.test(q.query ?? '')), 'no QA mutation reached the API');
+  await client.close();
+});
+
+test('upload retries a file whose transfer drops, and names a file that keeps failing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cg-retry-'));
+  writeFileSync(join(dir, 'index.html'), '<html></html>');
+  writeFileSync(join(dir, 'music.mp3'), Buffer.alloc(2048, 7));
+  const client = await startMcp(mockEnv());
+
+  failPuts.set('music.mp3', 2);
+  const ok = await call(client, 'cg_upload_build', { buildPath: dir });
   assert.equal(ok.isError, false, ok.text);
-  assert.equal(ok.json.saved, true);
-  assert.deepEqual(ok.json.failingChecks ?? [], [], 'no failing checks');
-  const sent = seen.graphql.find((q) => q.operationName === 'developerSubmissionAddQAResultAndNote').variables.input;
-  assert.equal(sent.gameBuildId, 'build-old');
-  assert.equal(sent.updateNoteText, 'New level 12, Safari audio fix');
-  assert.equal(sent.qaResult.SDKImplemented, true);
-  assert.equal(sent.qaResult.sdkLoadedFromUs, true);
-  assert.equal(sent.qaResult.basicRequirements.gameplayStart, true, 'automatic check from the scan');
-  assert.equal(sent.qaResult.basicRequirements.gameplayChecks, true, 'manual answer');
-  assert.equal(sent.qaResult.fullRequirements.midgameAd, true);
-  assert.equal(sent.qaResult.fullRequirements.audioChanged, true);
-  assert.equal(sent.qaResult.fullRequirements.IAPWorksCorrectly, null);
-  assert.equal(sent.qaResult.adScenario, 'Midgame ad between levels');
+  assert.deepEqual(ok.json.gameFiles.map((f) => f.path).sort(), ['index.html', 'music.mp3']);
+
+  failPuts.set('music.mp3', 99);
+  const bad = await call(client, 'cg_upload_build', { buildPath: dir });
+  failPuts.clear();
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /1 of 2 files could not be uploaded/);
+  assert.match(bad.text, /music\.mp3 \(0\.0 MB\) failed after 4 attempts: fetch failed/);
+  await client.close();
+});
+
+test('get game returns the newest builds only, by default 3', async () => {
+  const build = fakeSubmission().gameBuilds[0];
+  subOverrides = { gameBuilds: Array.from({ length: 5 }, (_, i) => ({ ...build, id: `b${i}`, createdAt: `2026-01-0${i + 1}T00:00:00Z` })) };
+  try {
+    const client = await startMcp(mockEnv());
+    const r = await call(client, 'cg_get_game', { submissionId: SUB_ID, sections: ['builds'] });
+    assert.deepEqual(r.json.gameBuilds.map((b) => b.id), ['b4', 'b3', 'b2']);
+    assert.equal(r.json.buildsTotal, 5);
+    const all = await call(client, 'cg_get_game', { submissionId: SUB_ID, buildLimit: 10 });
+    assert.equal(all.json.gameBuilds.length, 5);
+    await client.close();
+  } finally {
+    subOverrides = {};
+  }
+});
+
+test('game business still answers when the API refuses the agreements', async () => {
+  const client = await startMcp(mockEnv());
+  const r = await call(client, 'cg_get_game_business', { gameId: 42 });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.json.playsThisWeek, 1000);
+  assert.deepEqual(r.json.unavailable, ['game.revenueShareAgreements']);
+  // the raw tool shows repeated errors once, with the fields they hit
+  const raw = await call(client, 'cg_graphql', { query: 'query GetGameBusiness { game(id: 42) { revenueShareAgreements { endsOn } } }' });
+  assert.equal(raw.isError, true);
+  assert.match(raw.text, /An error occurred\. \(x4\) at game\.revenueShareAgreements\.endsOn/);
+  await client.close();
+});
+
+test('list games leaves out the long signed links of covers in review', async () => {
+  const client = await startMcp(mockEnv());
+  const r = await call(client, 'cg_list_games');
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(r.json[0].landscapeCover, { path: 'test-game_16x9/cover.png' });
+  assert.equal(r.json[1].landscapeCover, 'pending review (no public path yet)');
+  assert.ok(!r.text.includes('temporary-download'));
+  await client.close();
+});
+
+test('auth status tells which version runs, matching package.json', async () => {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const client = await startMcp();
+  const s = await call(client, 'cg_auth_status');
+  assert.equal(s.json.server.version, pkg.version);
+  assert.equal(s.json.server.installedVersion, pkg.version);
+  assert.equal(s.json.server.restartNeeded, undefined);
   await client.close();
 });

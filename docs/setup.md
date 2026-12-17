@@ -211,7 +211,7 @@ To ship builds from CI (for example after every tagged release), store a refresh
 ```yaml
 # GitHub Actions excerpt
 - run: npm install -g github:thomastschinkel/crazygames-mcp
-- run: claude -p "Upload ./dist as a new version of my CrazyGames game 'my-game' with note '${{ github.ref_name }}', add the QA result and submit it" --allowedTools "mcp__crazygames__*"
+- run: claude -p "Upload ./dist as a new version of my CrazyGames game 'my-game' with note '${{ github.ref_name }}', and stop with the QA preview link for me" --allowedTools "mcp__crazygames__*"
   env:
     CRAZYGAMES_REFRESH_TOKEN: ${{ secrets.CRAZYGAMES_REFRESH_TOKEN }}
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
