@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { REFRESH_TOKEN_SNIPPET } from './auth.js';
-import { COVER_SIZES, LOADER_TYPES, PORTAL_URL } from './config.js';
+import { COVER_SIZES, LOADER_TYPES, PORTAL_URL, PREVIEW_BASE } from './config.js';
 import { OPERATIONS } from './generated/operations.js';
 import { GUIDE } from './guide.js';
 import { describeType, searchSchema } from './schema.js';
@@ -97,8 +97,9 @@ export function registerTools(server, client) {
             howToLogin: status.loggedIn
                 ? undefined
                 : {
+                    easiest: 'Run `crazygames-mcp login` in a terminal: it opens a local login page for email + password or Google accounts.',
                     emailPassword: 'cg_login { email, password } (accounts that sign in with email and password)',
-                    googleAccount: `cg_login_with_refresh_token { refreshToken }. To get the token: open ${PORTAL_URL} logged in, open DevTools > Console, paste this snippet, then paste the copied token:`,
+                    googleAccount: `cg_login_with_refresh_token { refreshToken }. To get the token: open ${PORTAL_URL} logged in, open DevTools > Console (Chrome may ask you to type "allow pasting" first), paste this snippet; a dialog shows the token to copy:`,
                     snippet: REFRESH_TOKEN_SNIPPET,
                     env: 'Or set CRAZYGAMES_EMAIL + CRAZYGAMES_PASSWORD, or CRAZYGAMES_REFRESH_TOKEN, in the MCP server environment.',
                 },
@@ -233,7 +234,7 @@ export function registerTools(server, client) {
         const created = (await client.op('submissionCreate', { input })).developerSubmissionCreate;
         return { id: created.id, slug: created.slug, gameName: created.gameName, status: created.status, gameStatus: created.gameStatus, latestBuild: latestBuild(created)?.id, previewUrl: `${PORTAL_URL}/games/${created.id}` };
     });
-    tool('cg_update_submission', 'Update game submission', 'Changes a game\'s info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` uploads a new build and makes it the new version (then run cg_add_qa_result for that build). ' +
+    tool('cg_update_submission', 'Update game submission', 'Changes a game\'s info and/or uploads a new build version. Send only the fields to change in `changes`; the server reads the current submission and fills in the rest, as the portal form does. A `buildPath` uploads a new build and makes it the new version (then do the QA step: cg_qa_preview). ' +
         'Fields: gameName, categoryId, tagIds, description, controls, fullscreen, isIOSFriendly, isAndroidFriendly, orientation, isChromebookFriendly, apsDetail {progressType}, unitySaveFileNames, hasIAP, hasLeaderboard, leaderboardGuide, leaderboardOptions, platformAudioMuteSupported, multiplayerOptions, iframeLink, gameLoaderType, steamStoreLink, appStoreLink, playStoreLink, playStoreDownloads, appStoreDownloads, steamDownloads, marketingCreativesUrl, allowEmbed, toolsUsed, toolsUsedOther, gameFiles.', {
         submissionId,
         changes: anyObject.default({}),
@@ -259,7 +260,7 @@ export function registerTools(server, client) {
             gameStatus: updated.gameStatus,
             hasPendingBuildUpdate: updated.hasPendingBuildUpdate,
             latestBuild: b && { id: b.id, status: b.status, createdAt: b.createdAt, files: b.files?.length, hasQaResult: !!b.qaResult },
-            next: buildPath ? 'Run cg_add_qa_result for latestBuild.id, then cg_submit_for_approval if the game is not live yet.' : undefined,
+            next: buildPath ? 'Do the QA step for latestBuild.id: cg_qa_preview gives the preview link. Then cg_submit_for_approval if the portal still needs it.' : undefined,
         };
     });
     tool('cg_update_art', 'Update covers & videos', 'Sets cover images (16x9 landscape 1920x1080, 2x3 portrait 800x1200, 1x1 square 800x800) and optional gameplay videos for a game from local files. Covers you leave out keep their current image. Videos need ffprobe on PATH or explicit width/height. On a live game this creates an art update for review.', {
@@ -315,11 +316,37 @@ export function registerTools(server, client) {
         const r = (await client.op('submissionUpdateLegalForm', { input: { id: submissionId, revenueShareInputV3: rs } })).developerSubmissionUpdateLegalForm;
         return { id: r?.id, legalFormStatus: r?.legalFormStatus, rawRevenueShareOptions: r?.rawRevenueShareOptions };
     });
-    tool('cg_add_qa_result', 'Add QA checklist result', `Records the QA checklist for a build (the portal's "QA" step after previewing) plus release notes. gameBuildId defaults to the latest build. Input qaResult: ${inputsDoc('submissionAddQAResultAndNote', 'DeveloperQAResultInput')}; basicRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'BasicRequirementsInput')}; fullRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'FullRequirementsInput')}`, {
+    tool('cg_qa_preview', 'QA preview link', 'Gives the link to the CrazyGames QA preview for a build (latest by default). The preview runs the game in the real CrazyGames page and measures what the portal QA step needs: SDK calls detected, initial download size, load time, memory, missing files. ' +
+        'A person opens it, plays until gameplay starts (and triggers ads etc.), then clicks Continue: the portal opens its QA checklist with the automatic checks filled from the measurements; they answer the manual checks, write update notes and submit. Prefer this over cg_add_qa_result.', { submissionId, gameBuildId: z.string().optional() }, READ, async ({ submissionId, gameBuildId }) => {
+        const sub = await getSubmission(submissionId);
+        const build = gameBuildId ? sub.gameBuilds?.find((b) => b.id === gameBuildId) : latestBuild(sub);
+        if (!build)
+            throw new Error('No build found on this submission');
+        const url = new URL(`${PREVIEW_BASE}/${submissionId}`);
+        url.searchParams.set('gameBuildId', build.id);
+        url.searchParams.set('qaTool', 'true');
+        url.searchParams.set('role', 'developer');
+        return {
+            previewUrl: url.toString(),
+            gameBuildId: build.id,
+            buildStatus: build.status,
+            hasQaResult: !!build.qaResult,
+            steps: [
+                'Open previewUrl in a browser where you are logged in to the CrazyGames Developer Portal.',
+                'Play until gameplay has started; trigger the SDK features the game uses (ads, banners, save/load, invite, leaderboard).',
+                'Click Continue in the preview. The portal QA page opens with the automatic checks filled in.',
+                'Answer the remaining checks honestly, write update notes (at least 5 characters), tick the confirmation and click Continue.',
+                'Then cg_submit_for_approval (or check cg_get_game: the build now has a qaResult).',
+            ],
+        };
+    });
+    tool('cg_add_qa_result', 'Record QA result (advanced)', `Records the QA checklist for a build without the browser preview. Use cg_qa_preview instead whenever possible: the preview measures the automatic checks (detected SDK functions, download size, load time, memory). ` +
+        `Only call this with results you actually verified by running the game; never guess. CrazyGames reviews these answers and rejects submissions with wrong checks. ` +
+        `gameBuildId defaults to the latest build. qaResult: ${inputsDoc('submissionAddQAResultAndNote', 'DeveloperQAResultInput')}; basicRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'BasicRequirementsInput')}; fullRequirements: ${inputsDoc('submissionAddQAResultAndNote', 'FullRequirementsInput')}`, {
         submissionId,
         gameBuildId: z.string().optional(),
         qaResult: anyObject,
-        updateNoteText: z.string().default('').describe('What changed in this version (shown to reviewers)'),
+        updateNoteText: z.string().min(5).max(2000).describe('What changed in this version, shown to CrazyGames reviewers (5 to 2000 characters)'),
     }, WRITE, async ({ submissionId, gameBuildId, qaResult, updateNoteText }) => {
         let buildId = gameBuildId;
         if (!buildId)

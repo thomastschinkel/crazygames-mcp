@@ -297,3 +297,17 @@ test('update art replaces only the covers given', async () => {
   assert.ok(seen.uploads.includes('cover-landscape.png'));
   await client.close();
 });
+
+test('qa preview link points at the latest build with the QA tool on', async () => {
+  const client = await startMcp(mockEnv());
+  const r = await call(client, 'cg_qa_preview', { submissionId: SUB_ID });
+  assert.equal(r.isError, false, r.text);
+  const u = new URL(r.json.previewUrl);
+  assert.equal(u.origin + u.pathname, `https://www.crazygames.com/preview/${SUB_ID}`);
+  assert.equal(u.searchParams.get('gameBuildId'), 'build-old');
+  assert.equal(u.searchParams.get('qaTool'), 'true');
+  assert.equal(u.searchParams.get('role'), 'developer');
+  const short = await call(client, 'cg_add_qa_result', { submissionId: SUB_ID, qaResult: {}, updateNoteText: 'abc' });
+  assert.equal(short.isError, true, 'update notes need at least 5 characters');
+  await client.close();
+});

@@ -7,6 +7,8 @@ export const UPLOAD_URL = `${GRAPH_URL}/upload`;
 export const PRESIGN_URL = `${GRAPH_URL}/upload/request-presigned-url`;
 export const PRESIGN_CHECK_URL = `${GRAPH_URL}/upload/check-presigned-url-upload`;
 export const PORTAL_URL = 'https://developer.crazygames.com';
+/** The QA preview runs on the main site: ${PREVIEW_BASE}/<submissionId>?gameBuildId=…&qaTool=true&role=developer */
+export const PREVIEW_BASE = 'https://www.crazygames.com/preview';
 /**
  * The Developer Portal signs in with Firebase Authentication. This is the portal's public web API key
  * (it ships in the portal's JavaScript and only identifies the Firebase project; it grants nothing by itself).

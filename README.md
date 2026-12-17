@@ -21,18 +21,18 @@ You: Build the game, upload it to CrazyGames as a new version and tell me how
 
 Agent: npm run build ✓
        cg_update_submission { buildPath: "./dist" } → 37 files uploaded, new build 8f2c…
-       cg_add_qa_result → QA checklist and release notes recorded
+       cg_qa_preview → preview link for you to play; you confirm the QA checklist
        cg_game_stats { period: YESTERDAY } vs LAST_7_DAYS → 4,210 players (+12%),
        avg playtime 9m 40s (top 20% benchmark: 11m), D1 retention 18.3% …
 ```
 
 ## What it can do
 
-Everything in the Developer Portal dashboard, as **51 tools** ([full reference](docs/tools.md)):
+Everything in the Developer Portal dashboard, as **52 tools** ([full reference](docs/tools.md)):
 
 | Dashboard area | Tools |
 |---|---|
-| **Games & submissions** | List games, read every field of a game (builds, QA, review feedback, status history), create a submission, edit info/category/tags/description/controls/platform flags/multiplayer, revenue-share form, QA checklist, submit for review, release, restart Basic Launch, delete |
+| **Games & submissions** | List games, read every field of a game (builds, QA, review feedback, status history), create a submission, edit info/category/tags/description/controls/platform flags/multiplayer, revenue-share form, QA preview link and QA checklist, submit for review, release, restart Basic Launch, delete |
 | **Builds** | Upload a build folder or `.zip` (Unity, Godot, Construct, GameMaker, Defold, Cocos, PlayCanvas, GDevelop, plain HTML5, …) straight from disk, or point to an iframe URL; discard draft builds |
 | **Art** | Upload 16:9 / 2:3 / 1:1 covers and landscape/portrait gameplay videos, list art versions with feedback |
 | **Artwork A/B tests** | Create, start, stop, inspect results (CTR, conversion, playtime per arm, by device and new/returning users), pick the winner |
@@ -57,7 +57,7 @@ npm install -g github:thomastschinkel/crazygames-mcp
 crazygames-mcp login
 ```
 
-Choose email + password, or, if you sign in to CrazyGames with Google, paste a refresh token copied from your browser (the command prints a one-line console snippet that copies it for you). You can also log in later from inside your agent with `cg_login`.
+It opens a local login page in your browser: log in with email + password, or, if you sign in to CrazyGames with Google, paste a refresh token. The page shows a one-line console snippet that gets it for you. You can also log in later from inside your agent with `cg_login`.
 
 **3. Add it to your agent**
 

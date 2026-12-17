@@ -14,14 +14,14 @@ export const GUIDE = `# CrazyGames Developer Portal: how it works and which tool
 4. cg_update_submission { submissionId, changes: { categoryId, tagIds, description, controls } }.
 5. cg_update_art { submissionId, covers: { "16x9": path, "2x3": path, "1x1": path } } (+ videos if you have them).
 6. cg_update_legal_form { submissionId, isEligible, makeExclusive, hasImplementedSDK, suitableForChildren }.
-7. Preview the build in the portal (https://developer.crazygames.com) and check the requirements, then cg_add_qa_result { submissionId, qaResult, updateNoteText }.
+7. QA: cg_qa_preview { submissionId } gives the preview link. A person opens it, plays, clicks Continue, answers the remaining checks in the portal and submits them. (cg_add_qa_result exists for results you verified yourself, but never guess answers.)
 8. cg_submit_for_approval { submissionId }. The error message lists anything still missing.
 9. Follow progress with cg_get_game (status, generalFeedback, currentBuildFeedback, rejectionFeedback).
 
 ## Ship an update (new version) of a live game
 1. Build the game locally.
 2. cg_update_submission { submissionId, buildPath, changes: {} } uploads the files as a new build.
-3. cg_add_qa_result { submissionId, qaResult, updateNoteText: "what changed" } for that build.
+3. QA for that build: cg_qa_preview gives the preview link; the QA checklist and update notes are filled in on the portal page that opens after the preview.
 4. If the portal needs it, cg_submit_for_approval. When approved and you have release rights: cg_release.
 
 ## Change store page info / art

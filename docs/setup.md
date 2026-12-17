@@ -40,24 +40,26 @@ git clone https://github.com/thomastschinkel/crazygames-mcp && cd crazygames-mcp
 
 ## 2. Log in
 
-Log in once from a terminal. The login is shared by every agent on this machine.
+Log in once. The login is shared by every agent on this machine.
 
 ```bash
 crazygames-mcp login
 ```
 
-**Email + password accounts:** choose `1` and enter them. The password is used once to get a token and is never stored.
+This opens a login page in your browser. It runs only on your computer (`127.0.0.1`), so it also works when the command is run by an agent or through Claude Code's `!` prefix. If no browser opens, open the URL the command prints. Options: `--no-browser` and `--port=PORT`.
 
-**"Sign in with Google" accounts:** choose `2`. Then:
+**Email + password accounts:** enter them on the page. The password is sent only to CrazyGames' login service and is never stored.
+
+**"Sign in with Google" accounts:** follow the steps on the page:
 
 1. Open <https://developer.crazygames.com> in your browser, logged in.
-2. Open DevTools (F12 or Cmd+Opt+I), then the **Console** tab.
-3. Paste the snippet the command prints and press Enter. It copies your refresh token to the clipboard.
-4. Paste the token into the terminal.
+2. Open DevTools (F12 or Cmd+Opt+I) and the **Console** tab. Chrome may ask you to type `allow pasting` before it accepts pasted code.
+3. Paste the snippet shown on the login page and press Enter. A dialog shows your refresh token: copy it.
+4. Paste the token on the login page.
 
 The refresh token is saved to `~/.config/crazygames-mcp/credentials.json` (mode `0600`). Check with `crazygames-mcp status`, remove with `crazygames-mcp logout`.
 
-> Prefer not to use the terminal? Skip this step. Once the server is connected, ask your agent to *"log in to CrazyGames"*: it calls `cg_auth_status`, which explains both options, then `cg_login` or `cg_login_with_refresh_token`.
+> You can also log in from inside your agent: ask it to *"log in to CrazyGames"*. It calls `cg_auth_status`, which explains the options, then `cg_login` or `cg_login_with_refresh_token`. Note that this puts your password or token into the chat.
 
 ## 3. Connect your agent
 
@@ -222,6 +224,8 @@ To ship builds from CI (for example after every tagged release), store a refresh
 | Problem | Fix |
 |---|---|
 | `Not logged in to CrazyGames` | Run `crazygames-mcp login`, or ask the agent to log in. |
+| Console snippet: `copy is not defined` or nothing happens | Update to the latest version (`npm install -g github:thomastschinkel/crazygames-mcp`): the old snippet used DevTools' `copy()`, which Chrome removes before the snippet finishes. The new one shows the token in a dialog. |
+| Chrome refuses to paste into the console | Type `allow pasting` in the console, press Enter, then paste again. |
 | `INVALID_LOGIN_CREDENTIALS` | Wrong email or password, or the account signs in with Google: use the refresh-token option. |
 | `Firebase token refresh failed` | The saved token was revoked (password change, sign-out everywhere). Log in again. |
 | `CrazyGames API error: An error occurred` | The API hides details. Usually a wrong id (submission UUID vs numeric game id vs slug), a field the API rejects, or an action your account may not take yet. `cg_get_game` shows the current state. |

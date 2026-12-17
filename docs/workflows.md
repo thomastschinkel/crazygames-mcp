@@ -14,22 +14,22 @@ What the agent does:
 4. `cg_update_submission`: category, tags, description, controls.
 5. `cg_update_art`: the three covers (+ videos).
 6. `cg_update_legal_form`: revenue-share answers (the agent should ask you about exclusivity).
-7. You preview the game in the portal and check the [requirements](https://docs.crazygames.com/requirements/intro/).
-8. `cg_add_qa_result`, then `cg_submit_for_approval`.
+7. `cg_qa_preview`: the agent gives you the QA preview link. You play the game there; the preview measures SDK usage, download size, load time and memory, and after **Continue** the portal shows the QA checklist with those checks filled in. You answer the rest (see the [requirements](https://docs.crazygames.com/requirements/intro/)) and submit.
+8. `cg_submit_for_approval`.
 
 ## Ship an update
 
 > Build the game and upload it as a new version of "neon-drift" with the note "New level 12, fixes Safari audio". Then submit it.
 
-`cg_update_submission { submissionId, buildPath }` → `cg_add_qa_result { updateNoteText }` → `cg_submit_for_approval` (and `cg_release` if you have release rights and it is approved).
+`cg_update_submission { submissionId, buildPath }` → `cg_qa_preview` (you play the preview and fill the QA checklist with your update notes in the portal) → `cg_submit_for_approval` (and `cg_release` if you have release rights and it is approved).
 
 Tip: add this to your project's `CLAUDE.md` / `AGENTS.md` so every agent knows the routine:
 
 ```markdown
 ## Releasing to CrazyGames
 Use the crazygames MCP tools. Game: neon-drift (submission id 1a2b…).
-Build with `npm run build:web` (output ./dist), then cg_update_submission with buildPath ./dist,
-cg_add_qa_result with a one-line changelog, cg_submit_for_approval.
+Build with `npm run build:web` (output ./dist), then cg_update_submission with buildPath ./dist.
+Then give me the cg_qa_preview link so I can run the QA preview, and after that cg_submit_for_approval.
 ```
 
 ## Check how a game is doing
@@ -65,3 +65,13 @@ cg_add_qa_result with a one-line changelog, cg_submit_for_approval.
 > Someone has an impossible score on the neon-drift leaderboard. Remove it and turn on automatic deletion of flagged scores.
 
 `cg_moderate_leaderboard_score { action: delete }`, `cg_update_leaderboard_flagging`.
+
+## How the QA preview works
+
+Every new build goes through CrazyGames' QA step before review:
+
+1. **Preview.** `cg_qa_preview` returns `https://www.crazygames.com/preview/<submissionId>?gameBuildId=<build>&qaTool=true&role=developer`. It runs your build inside the real CrazyGames page with a QA tool attached that records which SDK functions the game calls (ads, gameplay start/stop, data module, invite, leaderboard…), the initial download size, load time, peak memory and files that failed to load.
+2. **Checklist.** Clicking **Continue** in the preview opens the portal's QA page (`/qa-continue/<submissionId>`). Checks the tool could measure are filled in automatically; the rest (for example "lands the player in gameplay", "ads placed correctly") you answer yourself. You add update notes (5 to 2000 characters) and confirm that the answers are correct.
+3. **Submit.** The portal stores the result on the build (`cg_get_game` shows it as `qaResult`), and the submission can go to review with `cg_submit_for_approval`.
+
+An agent can prepare everything up to the preview link and handle the submission after it, but the preview itself is meant to be played by you. `cg_add_qa_result` can record a checklist directly. Use it only with results you actually verified, because CrazyGames rejects submissions whose checks turn out to be wrong.

@@ -141,5 +141,10 @@ function decodeJwt(token) {
         return null;
     }
 }
-/** Run in the browser console on developer.crazygames.com while logged in; copies the refresh token. */
-export const REFRESH_TOKEN_SNIPPET = `(async()=>{const db=await new Promise((ok,ko)=>{const r=indexedDB.open('firebaseLocalStorageDb');r.onsuccess=()=>ok(r.result);r.onerror=ko});const rows=await new Promise(ok=>{const q=db.transaction('firebaseLocalStorage').objectStore('firebaseLocalStorage').getAll();q.onsuccess=()=>ok(q.result)});const u=rows.map(r=>r.value).find(v=>v&&v.stsTokenManager);if(!u){console.log('Not logged in');return}copy(u.stsTokenManager.refreshToken);console.log('Refresh token copied to clipboard for',u.email)})()`;
+/**
+ * Run in the browser console on developer.crazygames.com while logged in. Shows the Firebase refresh token in a
+ * dialog to copy. It does not use DevTools' copy(): that helper is gone once the snippet awaits, which made the
+ * first version fail with "copy is not defined". Reads Firebase's IndexedDB store, or local/session storage,
+ * without creating an empty database when there is no login.
+ */
+export const REFRESH_TOKEN_SNIPPET = "(async()=>{const show=t=>{console.log('Your CrazyGames refresh token (keep it secret):');console.log(t);prompt('Copy your refresh token (Ctrl+C / Cmd+C), then paste it into crazygames-mcp:',t)};if(!/(^|\\.)crazygames\\.com$/.test(location.hostname)){console.log('Run this on https://developer.crazygames.com while logged in.');return}let u=null;for(const s of[localStorage,sessionStorage])for(let i=0;i<s.length;i++){const k=s.key(i);if(k&&k.startsWith('firebase:authUser:')){try{const v=JSON.parse(s.getItem(k));if(v&&v.stsTokenManager)u=v}catch(e){}}}if(!u&&(!indexedDB.databases||(await indexedDB.databases()).some(d=>d.name==='firebaseLocalStorageDb'))){const db=await new Promise((ok,ko)=>{const r=indexedDB.open('firebaseLocalStorageDb');r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});if(db.objectStoreNames.contains('firebaseLocalStorage')){const rows=await new Promise((ok,ko)=>{const q=db.transaction('firebaseLocalStorage').objectStore('firebaseLocalStorage').getAll();q.onsuccess=()=>ok(q.result);q.onerror=()=>ko(q.error)});u=rows.map(r=>r.value).find(v=>v&&v.stsTokenManager)||null}db.close()}if(!u){console.log('No CrazyGames login found in this tab. Log in on https://developer.crazygames.com, reload the page and run this again.');return}show(u.stsTokenManager.refreshToken)})().catch(e=>console.log('Error:',(e&&e.message)||e))";

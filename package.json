@@ -1,6 +1,6 @@
 {
   "name": "crazygames-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server that gives coding agents the CrazyGames Developer Portal: games, builds, art, stats, revenue, feedback, leaderboards, profile and payouts.",
   "keywords": [
     "mcp",
@@ -58,6 +58,7 @@
   "devDependencies": {
     "@types/adm-zip": "^0.5.7",
     "@types/node": "^22.0.0",
+    "fake-indexeddb": "^6.2.9",
     "graphql": "^17.1.0",
     "typescript": "^5.9.0"
   }

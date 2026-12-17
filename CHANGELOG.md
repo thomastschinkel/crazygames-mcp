@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2026-12-17)
+
+- Fix: the browser console snippet for Google accounts failed with `copy is not defined` (Chrome removes DevTools' `copy()` once a snippet awaits). It now shows the token in a dialog, checks it runs on developer.crazygames.com, also reads local/session storage, and no longer creates an empty database when you are not logged in.
+- `crazygames-mcp login` now opens a local login page instead of asking in the terminal, so it works when run by an agent or through Claude Code's `!` prefix.
+- New `cg_qa_preview`: the link to CrazyGames' QA preview for a build. `cg_add_qa_result` is now marked advanced and requires update notes of 5 to 2000 characters, as the portal does.
+- Docs: how the QA preview works.
+
 ## 0.1.0 (2026-12-17)
 
 First release.

@@ -19,7 +19,7 @@ await client.close();
 const GROUPS = [
   ['Account & login', ['cg_auth_status', 'cg_login', 'cg_login_with_refresh_token', 'cg_logout', 'cg_guide']],
   ['Profile & settings', ['cg_get_profile', 'cg_update_profile', 'cg_update_public_profile', 'cg_update_email_preferences', 'cg_verify_email', 'cg_create_developer_account', 'cg_preferences']],
-  ['Games, builds & submissions', ['cg_list_games', 'cg_get_game', 'cg_list_categories_and_tags', 'cg_get_game_business', 'cg_create_submission', 'cg_update_submission', 'cg_upload_build', 'cg_upload_file', 'cg_update_art', 'cg_update_marketing_creatives', 'cg_update_legal_form', 'cg_add_qa_result', 'cg_submit_for_approval', 'cg_release', 'cg_restart_basic_launch', 'cg_delete_submission', 'cg_delete_build']],
+  ['Games, builds & submissions', ['cg_list_games', 'cg_get_game', 'cg_list_categories_and_tags', 'cg_get_game_business', 'cg_create_submission', 'cg_update_submission', 'cg_upload_build', 'cg_upload_file', 'cg_update_art', 'cg_update_marketing_creatives', 'cg_update_legal_form', 'cg_qa_preview', 'cg_add_qa_result', 'cg_submit_for_approval', 'cg_release', 'cg_restart_basic_launch', 'cg_delete_submission', 'cg_delete_build']],
   ['Analytics, revenue & payouts', ['cg_games_overview_stats', 'cg_game_stats', 'cg_daily_game_stats', 'cg_basic_launch_stats', 'cg_revenue', 'cg_payouts']],
   ['Artwork & A/B tests', ['cg_list_artwork_versions', 'cg_list_artwork_experiments', 'cg_get_artwork_experiment', 'cg_create_artwork_experiment', 'cg_artwork_experiment_action']],
   ['Leaderboards', ['cg_get_leaderboard', 'cg_update_leaderboard_options', 'cg_update_leaderboard_flagging', 'cg_moderate_leaderboard_score', 'cg_reset_leaderboard_season']],
