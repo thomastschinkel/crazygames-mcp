@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: CrazyGames developer documentation
+    url: https://docs.crazygames.com
+    about: Questions about CrazyGames requirements, the SDK or your account go to CrazyGames.

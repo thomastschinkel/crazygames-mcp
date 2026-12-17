@@ -1,0 +1,41 @@
+name: Schema drift
+
+# Weekly: re-download the CrazyGames API schema and the portal's GraphQL documents,
+# and check that every operation this server sends still validates.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run refresh-schema
+      - id: gen
+        run: npm run generate 2>&1 | tee generate.log
+        continue-on-error: true
+      - name: Open an issue when operations no longer validate
+        if: steps.gen.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "Schema drift: operations no longer validate ($(date -u +%F))" \
+            --body "The weekly check found operations that no longer match the CrazyGames API schema.
+
+          \`\`\`
+          $(tail -n 40 generate.log)
+          \`\`\`
+
+          Run \`npm run refresh-schema && npm run build\` locally to reproduce."
+          exit 1

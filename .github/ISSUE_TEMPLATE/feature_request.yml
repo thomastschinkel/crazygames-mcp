@@ -1,0 +1,11 @@
+name: Feature request
+description: Something in the Developer Portal that the MCP cannot do yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: feature
+    attributes:
+      label: What do you want your agent to be able to do?
+      description: Where it is in the portal (page, button) helps a lot.
+    validations:
+      required: true
