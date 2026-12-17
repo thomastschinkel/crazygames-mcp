@@ -128,7 +128,7 @@ Details: [docs/how-it-works.md](docs/how-it-works.md).
 
 ```bash
 git clone https://github.com/thomastschinkel/crazygames-mcp && cd crazygames-mcp
-npm install          # builds via the prepare script
+npm install && npm run build   # dist/ is committed: rebuild and commit it with your change
 npm test             # MCP end-to-end tests: stdio client, mock portal API, live schema checks
 npm run refresh-schema && npm run build   # pick up portal/API changes; fails if any operation no longer validates
 npm run docs         # regenerate docs/tools.md

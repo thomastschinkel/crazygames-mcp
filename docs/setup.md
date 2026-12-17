@@ -29,12 +29,12 @@ Update later with the same command.
 "command": "npx", "args": ["-y", "github:thomastschinkel/crazygames-mcp"]
 ```
 
-The first start downloads and builds the server, which can take up to a minute. Some clients time out on that first start: if yours does, restart it or use the global install.
+The first start downloads the server, which can take a little while. Some clients time out on that first start: if yours does, restart it or use the global install.
 
 **From source** (to hack on it):
 
 ```bash
-git clone https://github.com/thomastschinkel/crazygames-mcp && cd crazygames-mcp && npm install
+git clone https://github.com/thomastschinkel/crazygames-mcp && cd crazygames-mcp && npm install && npm run build
 # then use: "command": "node", "args": ["/absolute/path/to/crazygames-mcp/dist/index.js"]
 ```
 

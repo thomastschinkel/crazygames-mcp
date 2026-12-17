@@ -6,7 +6,8 @@ Thanks for helping. Bug reports, missing portal features and fixes are all welco
 
 ```bash
 git clone https://github.com/thomastschinkel/crazygames-mcp && cd crazygames-mcp
-npm install        # also builds
+npm install
+npm run build      # dist/ is committed so installs from GitHub need no build step
 npm test
 ```
 
@@ -32,7 +33,7 @@ npm test
 1. Find the operation: `npm run refresh-schema`, then search `schema/portal-documents.json` for the portal's own document. Prefer it over writing selection sets by hand.
 2. Add it to `PORTAL_OPERATIONS` in `scripts/generate.mjs` (or to `EXTRA_OPERATIONS` if the portal has none). `npm run build` validates it.
 3. Register the tool in `src/tools.ts`: a clear description that says when to use it, `READ` / `WRITE` / `DESTRUCTIVE` annotations, and `confirm: z.literal(true)` on anything irreversible.
-4. Add it to a group in `scripts/gen-tool-docs.mjs`, run `npm run docs`, and add a test if it does more than pass arguments through.
+4. Add it to a group in `scripts/gen-tool-docs.mjs`, run `npm run build && npm run docs`, commit the updated `dist/` and `docs/tools.md`, and add a test if it does more than pass arguments through.
 
 ## Rules
 
